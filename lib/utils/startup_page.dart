@@ -11,6 +11,7 @@ class StartupPage {
   static const Map<String, String> labels = {
     '/tab/anime/': '动漫',
     '/tab/movie/': '影视',
+    '/tab/variety/': '综艺',
     '/tab/my/': '我的',
   };
 

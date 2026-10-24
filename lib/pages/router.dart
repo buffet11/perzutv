@@ -28,9 +28,10 @@ const MenuRoute menu = MenuRoute([
   // _bottomMenu / _sideMenu 的 destinations 顺序，否则点击会跳到错误路由。
   //
   // 番剧相关的「推荐 / 时间表 / 追番」三个 Tab 已整体移除（本项目只保留
-  // 影视 + 动漫两条采集源链路），所以下标只剩 0/1/2。
+  // 影视 + 动漫 + 综艺三条采集源链路）。「我的」永远排最后。
   MenuRouteItem(path: '/anime'),
   MenuRouteItem(path: '/movie'),
+  MenuRouteItem(path: '/variety'),
   MenuRouteItem(path: '/my'),
 ]);
 

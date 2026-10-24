@@ -152,6 +152,11 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
             label: '影视',
           ),
           NavigationDestination(
+            selectedIcon: Icon(Icons.tv),
+            icon: Icon(Icons.tv_outlined),
+            label: '综艺',
+          ),
+          NavigationDestination(
             selectedIcon: Icon(Icons.settings),
             icon: Icon(Icons.settings),
             label: '我的',
@@ -189,6 +194,11 @@ class _ScaffoldMenu extends State<ScaffoldMenu> with RouteAware {
                   selectedIcon: Icon(Icons.movie),
                   icon: Icon(Icons.movie_outlined),
                   label: Text('影视'),
+                ),
+                NavigationRailDestination(
+                  selectedIcon: Icon(Icons.tv),
+                  icon: Icon(Icons.tv_outlined),
+                  label: Text('综艺'),
                 ),
                 NavigationRailDestination(
                   selectedIcon: Icon(Icons.settings),

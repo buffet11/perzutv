@@ -160,6 +160,11 @@ class _WatchRecordsPageState extends State<WatchRecordsPage> {
                   icon: const Icon(Icons.animation, size: 18),
                   label: Text('动漫 ${_countOf(MovieOrigin.anime)}'),
                 ),
+                ButtonSegment(
+                  value: MovieOrigin.variety,
+                  icon: const Icon(Icons.tv_outlined, size: 18),
+                  label: Text('综艺 ${_countOf(MovieOrigin.variety)}'),
+                ),
               ],
               selected: {_origin},
               showSelectedIcon: false,

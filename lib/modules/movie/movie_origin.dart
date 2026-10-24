@@ -12,15 +12,35 @@
 class MovieOrigin {
   MovieOrigin._();
 
-  /// 影视 Tab 进入的播放（电影 / 剧集 / 综艺 / 纪录片…）
+  /// 影视 Tab 进入的播放（电影 / 剧集 / 纪录片…）
   static const String movie = 'movie';
 
   /// 动漫 Tab 进入的播放
   static const String anime = 'anime';
 
-  /// 归一化：只认 [anime]，其余（含缺失、脏数据）一律当 [movie]。
-  static String resolve(Object? raw) => raw == anime ? anime : movie;
+  /// 综艺 Tab 进入的播放。
+  ///
+  /// 2026-10-24 综艺独立成 Tab 后新增。在此之前综艺内容混在影视 Tab 里
+  /// （见上面 [movie] 的旧注释），所以**老记录里的综艺片仍归在 [movie]**，
+  /// 不做追溯改写 —— 没有可靠依据区分它们。
+  static const String variety = 'variety';
+
+  /// 归一化：只认已知值，其余（含缺失、脏数据）一律当 [movie]。
+  static String resolve(Object? raw) {
+    if (raw == anime) return anime;
+    if (raw == variety) return variety;
+    return movie;
+  }
 
   /// 展示名。
-  static String label(String origin) => origin == anime ? '动漫' : '影视';
+  static String label(String origin) {
+    switch (origin) {
+      case anime:
+        return '动漫';
+      case variety:
+        return '综艺';
+      default:
+        return '影视';
+    }
+  }
 }

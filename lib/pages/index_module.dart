@@ -11,6 +11,7 @@ import 'package:perzutv/pages/official/official_module.dart';
 import 'package:perzutv/pages/onboarding/onboarding_page.dart';
 import 'package:perzutv/pages/route_error_page.dart';
 import 'package:perzutv/pages/settings/settings_module.dart';
+import 'package:perzutv/pages/variety/variety_module.dart';
 import 'package:perzutv/pages/video/video_module.dart';
 import 'package:perzutv/services/storage/storage.dart';
 import 'package:perzutv/pages/my/my_controller.dart';
@@ -56,6 +57,7 @@ final tabModule = createModule(
             )
             ..module(animeModule)
             ..module(movieModule)
+            ..module(varietyModule)
             ..module(myModule);
         },
       );
