@@ -4,6 +4,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:perzutv/bean/dialog/dialog_helper.dart';
 import 'package:perzutv/pages/player/controller/player_debug_controller.dart';
@@ -122,6 +123,22 @@ abstract class _PlayerPlaybackController with Store {
   Duration duration = Duration.zero;
   @observable
   double playerSpeed = 1.0;
+
+  /// 「广告断点」：播放位置**突然掉回开头**时，记下掉之前的那个位置。
+  ///
+  /// 为什么需要：采集站的广告多是独立分段、时间戳从 0 重新计算，播放器吃到的
+  /// `state.position` 会瞬间掉回 0。而「快进 N 秒」是**相对**跳转 —— 此时只会
+  /// 跳到广告的第 N 秒，用户之前看到的进度就白费了。记住断点才能一键跳回去。
+  ///
+  /// 用 [ValueNotifier] 而不是 `@observable`：加 observable 要重跑 build_runner
+  /// 重新生成 `.g.dart`，为了一个按钮去动生成代码不值得。
+  final ValueNotifier<Duration?> positionBeforeDrop = ValueNotifier(null);
+
+  /// 最近一次**用户主动 seek** 的时刻。
+  ///
+  /// 用来把「用户自己拖到开头重看」排除在断点检测之外 —— 否则按钮会一直
+  /// 显示「跳回 X」，而那个 X 其实是他自己刚拖出来的位置。
+  DateTime? _lastUserSeekAt;
 
   bool isCurrentPlayer(Player player) {
     return identical(mediaPlayer, player);
@@ -727,6 +744,7 @@ abstract class _PlayerPlaybackController with Store {
       isBuffering = state.buffering;
     }
     if (currentPosition != state.position) {
+      _detectPositionDrop(currentPosition, state.position);
       currentPosition = state.position;
     }
     if (buffer != state.buffer) {
@@ -738,6 +756,88 @@ abstract class _PlayerPlaybackController with Store {
     if (completed != state.completed) {
       completed = state.completed;
     }
+  }
+
+  /// 位置掉回开头 → 记为广告断点。
+  ///
+  /// 判据刻意保守：只认「从 5 秒以上掉到 2 秒以内」，且 3 秒内刚做过用户 seek 的
+  /// 不算。宁可漏判（用户手动拖回去），也不要误判 —— 误判会让按钮一直显示
+  /// 「跳回 X」，而那个 X 其实是他自己拖出来的位置，点下去反而倒退。
+  ///
+  /// 换集不会误触发：换集时 [createVideoController] 会把 `currentPosition` 重置成 0，
+  /// 于是这里 `prev` 就是 0，不满足 `prev >= 5s` 的条件。
+  void _detectPositionDrop(Duration prev, Duration next) {
+    final seekAt = _lastUserSeekAt;
+    if (seekAt != null &&
+        DateTime.now().difference(seekAt) < const Duration(seconds: 3)) {
+      return;
+    }
+    if (prev >= const Duration(seconds: 5) &&
+        next <= const Duration(seconds: 2) &&
+        positionBeforeDrop.value != prev) {
+      positionBeforeDrop.value = prev;
+      unawaited(_tryAutoSkipAd(prev));
+    }
+  }
+
+  /// 自动跳过的冷却起点与连续触发计数（防横跳）。
+  DateTime? _lastAutoSkipAt;
+  int _autoSkipStrikes = 0;
+
+  /// 检测到插播广告 → 自动 seek 回断点，等于跳过整个广告段。
+  ///
+  /// 四层保护，任何一条不满足就只保留「手动跳回」按钮、不自动动手：
+  ///   1. 用户开着「自动跳过插播广告」开关；
+  ///   2. **断点必须小于当前时长** —— 广告若是独立 playlist，duration 会跟着
+  ///      变成广告的长度，此时 seek 过去必然失败，与其乱跳不如不动；
+  ///   3. 60 秒冷却，避免短时间内反复触发；
+  ///   4. 冷却期内又触发第二次 → 说明跳回去不管用（源的时间轴本来就是乱的），
+  ///      就此收手，交回给用户手动。
+  ///
+  /// 这里直接用 `mediaPlayer.seek` 而不是走 `PlayerSeekController`：
+  /// 广告段本身没有弹幕，跳完之后位置由 `syncPlaybackState` 自然校正。
+  Future<void> _tryAutoSkipAd(Duration target) async {
+    if (!GStorage.getSetting(SettingsKeys.autoSkipInsertAd)) {
+      return;
+    }
+
+    final total = duration;
+    if (total <= Duration.zero || target >= total) {
+      return;
+    }
+
+    final now = DateTime.now();
+    final last = _lastAutoSkipAt;
+    if (last != null && now.difference(last) < const Duration(seconds: 60)) {
+      _autoSkipStrikes++;
+      if (_autoSkipStrikes >= 2) {
+        KazumiLogger().w(
+          'AdSkip: 连续两次自动跳过无效，停止自动跳过（该源时间轴异常）',
+        );
+      }
+      return;
+    }
+
+    _autoSkipStrikes = 0;
+    _lastAutoSkipAt = now;
+    try {
+      KazumiLogger().i('AdSkip: 检测到插播广告，自动跳回 $target');
+      await mediaPlayer?.seek(target);
+      currentPosition = target;
+      positionBeforeDrop.value = null;
+    } catch (error) {
+      KazumiLogger().w('AdSkip: 自动跳过失败', error: error);
+    }
+  }
+
+  /// 用户主动 seek 时调用，把接下来的位置变化排除在断点检测之外。
+  void markUserSeek() {
+    _lastUserSeekAt = DateTime.now();
+  }
+
+  /// 跳回断点之后清掉标记，按钮恢复成「快进 30 秒」。
+  void clearPositionDrop() {
+    positionBeforeDrop.value = null;
   }
 
   Future<void> playOrPause({

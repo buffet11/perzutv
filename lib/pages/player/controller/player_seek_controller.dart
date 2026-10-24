@@ -52,6 +52,9 @@ class PlayerSeekController {
     }
 
     final normalizedTarget = _normalize(target);
+    // 标记为用户主动跳转：否则紧接着的位置变化会被断点检测当成「广告重置」，
+    // 让按钮错误地显示成「跳回 X」（那个 X 其实是他自己刚拖到的地方）。
+    _playback.markUserSeek();
     _playback.currentPosition = normalizedTarget;
     _danmaku.clearAndInvalidateScheduledDanmakus();
 

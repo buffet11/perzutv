@@ -456,9 +456,31 @@ class SettingsKeys {
     false,
     group: SettingGroup.theme,
   );
+  /// 强制启用 HLS 广告过滤（忽略插件规则）。
+  ///
+  /// **默认开**：影视/综艺源没有番剧插件那套 `adBlocker` 规则，不开这个开关
+  /// 就等于完全不做广告过滤，而采集源的 HLS 里插广告分片相当普遍
+  /// （2026-10-24 实测：开启后用户播放时的广告消失）。
+  ///
+  /// 能力边界：只管**播放列表里插入的广告分片**（mpv 的 `hls_ad_filter`），
+  /// 管不到片头硬广（那是流内容本身），也管不到网页播放页上的页面广告。
   static const forceAdBlocker = SettingKey<bool>(
     _SettingBoxKey.forceAdBlocker,
-    false,
+    true,
+    group: SettingGroup.player,
+  );
+
+  /// 检测到**插播广告**时，自动跳回广告前的位置。
+  ///
+  /// 判据见 `PlayerPlaybackController._detectPositionDrop`：播放中位置从 ≥5 秒
+  /// 突然掉到 ≤2 秒，且不是用户主动 seek、不是换集。这种情况说明广告是独立分段、
+  /// 时间戳从 0 重算 —— 此时直接 seek 回断点，等于跳过整个广告段。
+  ///
+  /// 保护措施见 `_tryAutoSkipAd`：目标必须小于当前时长（否则 seek 必失败）、
+  /// 60 秒冷却、连续两次触发就停手。用户可以随时关掉这个开关。
+  static const autoSkipInsertAd = SettingKey<bool>(
+    _SettingBoxKey.autoSkipInsertAd,
+    true,
     group: SettingGroup.player,
   );
   static const backgroundPlayback = SettingKey<bool>(
@@ -693,6 +715,7 @@ class SettingsKeys {
     timelineOnlyShowWatchingBangumis,
     useSystemFont,
     forceAdBlocker,
+    autoSkipInsertAd,
     backgroundPlayback,
     proxyEnable,
     proxyConfigured,
@@ -803,6 +826,7 @@ class _SettingBoxKey {
       timelineOnlyShowWatchingBangumis = 'timelineOnlyShowWatchingBangumis',
       useSystemFont = 'useSystemFont',
       forceAdBlocker = 'forceAdBlocker',
+      autoSkipInsertAd = 'autoSkipInsertAd',
       backgroundPlayback = 'backgroundPlayback',
       proxyEnable = 'proxyEnable',
       proxyConfigured = 'proxyConfigured',

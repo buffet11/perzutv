@@ -372,6 +372,56 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
     );
   }
 
+  /// 快进 30 秒 / 跳回广告前 —— 双模按钮。
+  ///
+  /// **问题背景**：采集站的广告是独立分段、时间戳从 0 重算，播放到广告时
+  /// `currentPosition` 会瞬间掉回 0。而 `seekBy` 是**相对**跳转，此时按快进
+  /// 只会跳到「广告的第 30 秒」，用户之前看到的进度白费。
+  ///
+  /// **所以**：一旦检测到位置掉回开头（见 `PlayerPlaybackController
+  /// ._detectPositionDrop`），按钮就切换成「跳回广告前 12:34」，
+  /// 点一下回到断点；没有断点时仍是「快进 30 秒」。
+  ///
+  /// 不做自动跳回：无法确定广告何时结束，且某些源每段 PTS 都会重置，
+  /// 自动跳会导致反复横跳。
+  Widget _adSkipButton() {
+    return ValueListenableBuilder<Duration?>(
+      valueListenable: playerController.playback.positionBeforeDrop,
+      builder: (context, drop, _) {
+        if (drop != null) {
+          return Tooltip(
+            message: '跳回广告前的位置 ${_formatClock(drop)}',
+            child: IconButton(
+              color: Colors.white,
+              icon: const Icon(Icons.skip_previous_rounded, size: 24),
+              onPressed: () {
+                playerController.playback.clearPositionDrop();
+                playerController.seek(drop);
+              },
+            ),
+          );
+        }
+        return Tooltip(
+          message: '快进 30 秒（跳广告用）',
+          child: IconButton(
+            color: Colors.white,
+            icon: const Icon(Icons.forward_30, size: 24),
+            onPressed: () =>
+                playerController.seekBy(const Duration(seconds: 30)),
+          ),
+        );
+      },
+    );
+  }
+
+  /// 12:34 / 1:02:03 这种紧凑时间，用于按钮提示。
+  static String _formatClock(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+
   @override
   Widget build(BuildContext context) => LayoutBuilder(
         builder: (context, constraints) => _buildPanel(
@@ -808,6 +858,7 @@ class _PlayerItemPanelState extends State<PlayerItemPanel> {
                 ),
               ),
               _forwardButton(),
+              _adSkipButton(),
               if ((_desktop &&
                       (compact || !videoPageController.isFullscreen)) ||
                   (defaultTargetPlatform == TargetPlatform.android))

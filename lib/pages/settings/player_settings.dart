@@ -36,6 +36,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
   late bool playerDebugMode;
   late bool playerDisableAnimations;
   late bool forceAdBlocker;
+  late bool autoSkipInsertAd;
   late bool autoPlayNext;
   late bool backgroundPlayback;
   late bool brightnessVolumeGesture;
@@ -75,6 +76,8 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
     playerDisableAnimations =
         GStorage.getSetting<bool>(SettingsKeys.playerDisableAnimations);
     forceAdBlocker = GStorage.getSetting<bool>(SettingsKeys.forceAdBlocker);
+    autoSkipInsertAd =
+        GStorage.getSetting<bool>(SettingsKeys.autoSkipInsertAd);
     playerLogLevel = GStorage.getSetting<int>(SettingsKeys.playerLogLevel);
 
     brightnessVolumeGesture =
@@ -369,6 +372,19 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 title: Text('广告过滤'),
                 description: Text('强制启用HLS广告过滤，忽略规则设置'),
                 initialValue: forceAdBlocker,
+              ),
+              SettingsTile.switchTile(
+                leading: Icons.skip_next_rounded,
+                onToggle: (value) async {
+                  autoSkipInsertAd = value ?? !autoSkipInsertAd;
+                  await GStorage.putSetting<bool>(
+                      SettingsKeys.autoSkipInsertAd, autoSkipInsertAd);
+                  setState(() {});
+                },
+                title: Text('自动跳过插播广告'),
+                description: Text('播放中进度突然归零时判定为插播广告，'
+                    '自动跳回原来的位置。跳不动时只保留手动跳回按钮'),
+                initialValue: autoSkipInsertAd,
               ),
               SettingsTile.switchTile(
                 leading: Icons.animation_rounded,
