@@ -141,6 +141,15 @@ abstract class _PlayerPlaybackController with Store {
   /// 显示「跳回 X」，而那个 X 其实是他自己刚拖出来的位置。
   DateTime? _lastUserSeekAt;
 
+  /// 本次播放的请求头 / 广告过滤开关 / 源格式。
+  ///
+  /// 自动跳过插播广告时，如果广告是**独立播放列表**（见 [_tryAutoSkipAd]），
+  /// 就要对同一个 player 重新 open 一次正片地址。这三项必须原样带上，
+  /// 否则那一次重载会缺请求头（403）、或者把用户开着的广告过滤悄悄关掉。
+  Map<String, String> _playbackHeaders = const <String, String>{};
+  bool _playbackAdBlocker = false;
+  VideoSourceFormat _playbackSourceFormat = VideoSourceFormat.auto;
+
   bool isCurrentPlayer(Player player) {
     return identical(mediaPlayer, player);
   }
@@ -315,6 +324,14 @@ abstract class _PlayerPlaybackController with Store {
     VideoSourceFormat videoSourceFormat = VideoSourceFormat.auto,
   }) async {
     startOffset = offset;
+    // 自动跳过广告的两个状态跟着「一次新播放」重置：上一部片里判定为
+    // 「时间轴异常」不该连累下一部片。
+    _autoSkipStrikes = 0;
+    _autoSkipDisabled = false;
+    _lastAutoSkipAt = null;
+    _playbackHeaders = httpHeaders;
+    _playbackAdBlocker = adBlockerEnabled;
+    _playbackSourceFormat = videoSourceFormat;
     // 上一次播放的性能守护必须停掉：它持有的是旧 player，会一直空转。
     _stopPerformanceGuard();
     superResolutionMode = SuperResolutionMode.fromStorageValue(
@@ -805,25 +822,45 @@ abstract class _PlayerPlaybackController with Store {
   DateTime? _lastAutoSkipAt;
   int _autoSkipStrikes = 0;
 
-  /// 检测到插播广告 → 自动 seek 回断点，等于跳过整个广告段。
+  /// 判定为「该源时间轴异常」后，**本次播放内**不再自动动手。
+  ///
+  /// 之前只靠 60 秒冷却间接实现，但冷却一过又会重试 —— 对每段都重置 PTS 的源
+  /// 就是无限循环。改成硬开关，换集/重开播放时在 createVideoController 里复位。
+  bool _autoSkipDisabled = false;
+
+  /// 检测到插播广告 → 越过整个广告段。
+  ///
+  /// 先看**当前流的总时长**，它决定广告是什么形态、该用哪种跳过方式：
+  ///
+  /// - `target < total`：广告只是把播放位置打回了开头，**时间轴还是整片的**。
+  ///   直接 `seek(target)` 即可，无黑屏、无中断。
+  ///
+  /// - `target >= total`：广告是**独立播放列表** —— 播放器被切到了一条时长只有
+  ///   几十秒的流上，`duration` 也跟着变成了广告长度。在这种流里 seek 到第 30
+  ///   分钟必然失败（目标超出范围），所以只能**重新 open 正片地址并从断点起播**。
+  ///   代价是黑屏 1~2 秒，但比盯着赌博广告强。
   ///
   /// 四层保护，任何一条不满足就只保留「手动跳回」按钮、不自动动手：
   ///   1. 用户开着「自动跳过插播广告」开关；
-  ///   2. **断点必须小于当前时长** —— 广告若是独立 playlist，duration 会跟着
-  ///      变成广告的长度，此时 seek 过去必然失败，与其乱跳不如不动；
+  ///   2. 本次播放内没有判定过「时间轴异常」；
   ///   3. 60 秒冷却，避免短时间内反复触发；
-  ///   4. 冷却期内又触发第二次 → 说明跳回去不管用（源的时间轴本来就是乱的），
-  ///      就此收手，交回给用户手动。
+  ///   4. 冷却期内又触发第二次 → 说明这条路不管用，就此收手交回给用户。
   ///
-  /// 这里直接用 `mediaPlayer.seek` 而不是走 `PlayerSeekController`：
-  /// 广告段本身没有弹幕，跳完之后位置由 `syncPlaybackState` 自然校正。
+  /// ⚠️ 所有分支都必须写 WARNING 级日志。之前这里全是静默 `return`，用户反馈
+  /// 广告还在时完全无从判断走了哪条路径 —— 而 `i()` 级别的日志根本不落盘。
   Future<void> _tryAutoSkipAd(Duration target) async {
     if (!GStorage.getSetting(SettingsKeys.autoSkipInsertAd)) {
+      _logSkipSkip('开关已关闭');
+      return;
+    }
+    if (_autoSkipDisabled) {
+      _logSkipSkip('本次播放已判定时间轴异常，不再自动跳过');
       return;
     }
 
     final total = duration;
-    if (total <= Duration.zero || target >= total) {
+    if (total <= Duration.zero) {
+      _logSkipSkip('当前时长为 0，判断不了广告形态');
       return;
     }
 
@@ -832,23 +869,112 @@ abstract class _PlayerPlaybackController with Store {
     if (last != null && now.difference(last) < const Duration(seconds: 60)) {
       _autoSkipStrikes++;
       if (_autoSkipStrikes >= 2) {
+        _autoSkipDisabled = true;
         KazumiLogger().w(
-          'AdSkip: 连续两次自动跳过无效，停止自动跳过（该源时间轴异常）',
+          'AdSkip: 连续两次自动跳过都无效，本次播放内停止自动跳过'
+          '（该源时间轴异常，只能手动跳回）',
         );
+      } else {
+        KazumiLogger().w('AdSkip: 60 秒内二次触发，本次跳过已省略');
       }
       return;
     }
 
     _autoSkipStrikes = 0;
     _lastAutoSkipAt = now;
+
+    if (target < total) {
+      // 常规情形：时间轴看起来还是整片的，先按常规 seek。
+      try {
+        KazumiLogger().w('AdSkip: 检测到插播广告，尝试直接跳回 $target（时长 $total）');
+        await mediaPlayer?.seek(target);
+        currentPosition = target;
+        positionBeforeDrop.value = null;
+
+        // 但 `duration` 不一定可靠 —— mpv 的时长/位置事件不保证谁先到，
+        // 广告是独立播放列表时，判断的那一刻 duration 可能还没缩水。
+        // 所以 seek 完等一拍，看落点是否真的到位；不到位就走重载。
+        await Future<void>.delayed(const Duration(milliseconds: 900));
+        final landed = currentPosition;
+        if ((landed - target).abs() > const Duration(seconds: 10)) {
+          KazumiLogger().w(
+            'AdSkip: seek 未落到目标（落点 $landed / 目标 $target），判定为独立广告流',
+          );
+          await _reloadAtPosition(target);
+        }
+      } catch (error) {
+        KazumiLogger().w('AdSkip: 直接 seek 失败，保留手动跳回按钮', error: error);
+      }
+      return;
+    }
+
+    KazumiLogger().w(
+      'AdSkip: 断点 $target 超出当前时长 $total，广告是独立播放列表',
+    );
+    await _reloadAtPosition(target);
+  }
+
+  /// 广告是独立播放列表时的跳过方式：重新加载正片地址，从 [target] 起播。
+  ///
+  /// 为什么不直接 `seek(target)`：当前流的 `duration` 是广告的长度（几十秒），
+  /// mpv 会判定目标越界；即使不报错，位置也回不到正片的时间轴上。
+  /// 只有重新 open 正片地址、把 [target] 作为 `start` 传进去才能落回原位。
+  Future<void> _reloadAtPosition(Duration target) async {
+    final player = mediaPlayer;
+    if (player == null) {
+      KazumiLogger().w('AdSkip: 播放器已释放，无法重新加载正片');
+      return;
+    }
+
+    KazumiDialog.showToast(
+      message: '检测到插播广告，正在跳回 ${_formatClock(target)}',
+    );
+
     try {
-      KazumiLogger().i('AdSkip: 检测到插播广告，自动跳回 $target');
-      await mediaPlayer?.seek(target);
+      // HLS 需要重新指定容器格式，否则重新 open 可能被当成普通文件探测。
+      if (_playbackSourceFormat == VideoSourceFormat.hls) {
+        try {
+          await (player.platform as NativePlayer)
+              .setProperty('demuxer-lavf-format', 'hls');
+        } catch (error) {
+          KazumiLogger().w('AdSkip: 重设 hls demuxer 失败（继续尝试播放）',
+              error: error);
+        }
+      }
+      // 走同一个 _preparePlaybackUrl：代理开关生效时，重载后的地址同样要过代理。
+      final url = await _preparePlaybackUrl(videoUrl());
+      await player.open(
+        Media(url, start: target, httpHeaders: _playbackHeaders),
+        play: true,
+      );
+      startOffset = target.inSeconds;
       currentPosition = target;
       positionBeforeDrop.value = null;
+      KazumiLogger().w('AdSkip: 已重新加载正片 @ $target');
+
+      // 重新 open 是同一个 player，`glsl-shaders` 这类属性通常能跨文件保留；
+      // 再挂一次是对「某些 mpv 版本切文件会清空滤镜链」的兜底。
+      // _applySuperResolutionAfterStart 自己会先等画面真的在播，且
+      // _startPerformanceGuard 幂等（进去先 stop），重复调用无副作用。
+      unawaited(_applySuperResolutionAfterStart(player));
     } catch (error) {
-      KazumiLogger().w('AdSkip: 自动跳过失败', error: error);
+      KazumiLogger().w('AdSkip: 重新加载正片失败，只能手动跳回', error: error);
     }
+  }
+
+  /// 广告跳过的「没做」分支统一记一条 WARNING。
+  ///
+  /// 单独包一层是因为这类日志以前用 `i()` 写、而 `i()` 不落盘 ——
+  /// 出问题时日志里一片空白，根本分不清是「没检测到」还是「检测到但主动放弃」。
+  void _logSkipSkip(String reason) {
+    KazumiLogger().w('AdSkip: 未自动跳过（$reason）');
+  }
+
+  String _formatClock(Duration d) {
+    final h = d.inHours;
+    final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
+    final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
+    return h > 0 ? '$h:$m:$s' : '$m:$s';
   }
 
   /// 用户主动 seek 时调用，把接下来的位置变化排除在断点检测之外。
