@@ -25,7 +25,6 @@ import 'package:perzutv/modules/movie/movie_source.dart';
 ///     8~10 条命中，不是死源，故不删除、也不标注。
 const List<({String key, String name, String api})> _builtin = [
   (key: 'builtin_dytt', name: '电影天堂', api: 'http://caiji.dyttzyapi.com'),
-  (key: 'builtin_360', name: '360资源', api: 'https://360zy.com'),
   (key: 'builtin_jinying', name: '金鹰资源', api: 'https://jyzyapi.com'),
   (key: 'builtin_lzi', name: '量子资源', api: 'https://cj.lziapi.com'),
   (key: 'builtin_huya', name: '虎牙资源', api: 'https://www.huyaapi.com'),
@@ -61,6 +60,11 @@ const List<({String key, String name, String api})> _builtinHighQuality = [
   (key: 'builtin_hq_gs', name: '光速资源', api: 'https://api.guangsuapi.com'),
   (key: 'builtin_hq_zuid', name: '最大资源', api: 'https://api.zuidapi.com'),
   (key: 'builtin_hq_ffzy', name: '非凡资源', api: 'http://cj.ffzyapi.com'),
+  // 2026-10-28 由普通源提升：实测《生化危机》在 360资源 是 **1920x1080**，
+  // 而原来那三个「高画质」源（非凡 / 量子 / 电影天堂）这部片都只有 1080x608
+  // （宽度 1080、高 608，有效像素约为真 1080p 的三分之一）。
+  // 这说明「高画质」是**逐片**的，不是源的固有属性 —— 名单只能近似。
+  (key: 'builtin_360', name: '360资源', api: 'https://360zy.com'),
 ];
 
 /// 构造内置源列表（每次返回新实例，便于调用方直接改 enabled / order）。
@@ -109,4 +113,6 @@ const Set<String> builtinHighQualitySourceKeys = {
   'builtin_hq_gs',
   'builtin_hq_zuid',
   'builtin_hq_ffzy',
+  // 2026-10-28 提升
+  'builtin_360',
 };

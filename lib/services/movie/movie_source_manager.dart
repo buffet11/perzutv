@@ -58,8 +58,10 @@ class MovieSourceManager {
       return _cache!;
     }
     final merged = _mergeMissingBuiltins(parsed);
-    if (merged.length != parsed.length) {
-      // 补齐了就顺手归一化 order 并落盘，免得每次启动都重算
+    // 判断「内容是否真的变了」而不是「长度是否变了」：2026-10-28 把 360资源
+    // 从普通源提升为高画质源时，源的数量没变，但 highQuality 变了 ——
+    // 如果只比长度，这个修改会被 `_cache = parsed` 直接丢掉，老用户永远看不到。
+    if (toSourceListJson(merged) != toSourceListJson(parsed)) {
       _setAll(merged);
       return _cache!;
     }
@@ -67,16 +69,26 @@ class MovieSourceManager {
     return _cache!;
   }
 
-  /// 补齐缺失的内置源。
+  /// 补齐缺失的内置源，并**同步内置源的高画质归属**。
   ///
-  /// 老版本存下的列表里没有后来新增的内置源（比如高画质那一组），
-  /// 不补的话它们永远不会出现 —— 用户也没法在设置里看到开关有什么用。
-  /// 只做「新增」，不动用户已有的启停/改名/顺序。
+  /// 为什么需要同步：`highQuality` 会持久化到 hive，老用户机器上存的是当时的定义。
+  /// 只在 `missing` 里补新源的话，改了定义对老用户永远不生效。
+  ///
+  /// 只同步**内置源** —— 它们归哪一组由代码决定，设置页也没有逐源的「高画质」
+  /// 开关，不存在覆盖用户意图的问题。用户自己导入的源一律不动。
   static List<MovieSource> _mergeMissingBuiltins(List<MovieSource> existing) {
+    final builtin = {for (final s in builtinMovieSources()) s.key: s};
     final have = existing.map((s) => s.key).toSet();
-    final missing = builtinMovieSources().where((s) => !have.contains(s.key));
-    if (missing.isEmpty) return existing;
-    return [...existing, ...missing];
+    return [
+      for (final s in existing)
+        if (builtin[s.key] != null &&
+            s.highQuality != builtin[s.key]!.highQuality)
+          // 内置源的高画质归属以代码为准
+          s.copyWith(highQuality: builtin[s.key]!.highQuality)
+        else
+          s,
+      ...builtin.values.where((s) => !have.contains(s.key)),
+    ];
   }
 
   /// 高画质源是否启用（设置里的总开关）。
