@@ -483,6 +483,20 @@ class SettingsKeys {
     true,
     group: SettingGroup.player,
   );
+
+  /// HLS 并发分片代理（实验性）。
+  ///
+  /// 某些采集站 CDN 对**单连接限速**：实测 360资源 的 CDN 串行只有 1.37 Mbps，
+  /// 4 连接并发能到 3.87 Mbps（2.83x）。而 mpv 的 FFmpeg HLS demuxer 是串行
+  /// 下载分片的，没有开关可改 —— 所以由应用层起本地代理并发预取。
+  ///
+  /// 见 `services/player/hls_parallel_proxy.dart`。默认开，但**失败会自动降级**
+  /// 成直连，不影响播放；遇到问题可随时关掉。
+  static const hlsParallelProxy = SettingKey<bool>(
+    _SettingBoxKey.hlsParallelProxy,
+    true,
+    group: SettingGroup.player,
+  );
   static const backgroundPlayback = SettingKey<bool>(
     _SettingBoxKey.backgroundPlayback,
     false,
@@ -716,6 +730,7 @@ class SettingsKeys {
     useSystemFont,
     forceAdBlocker,
     autoSkipInsertAd,
+    hlsParallelProxy,
     backgroundPlayback,
     proxyEnable,
     proxyConfigured,
@@ -827,6 +842,7 @@ class _SettingBoxKey {
       useSystemFont = 'useSystemFont',
       forceAdBlocker = 'forceAdBlocker',
       autoSkipInsertAd = 'autoSkipInsertAd',
+      hlsParallelProxy = 'hlsParallelProxy',
       backgroundPlayback = 'backgroundPlayback',
       proxyEnable = 'proxyEnable',
       proxyConfigured = 'proxyConfigured',

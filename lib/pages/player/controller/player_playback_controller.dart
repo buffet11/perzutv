@@ -14,6 +14,7 @@ import 'package:perzutv/utils/constants.dart';
 import 'package:perzutv/services/logging/logger.dart';
 import 'package:perzutv/services/network/proxy_utils.dart';
 import 'package:perzutv/services/network/system_proxy_service.dart';
+import 'package:perzutv/services/player/hls_parallel_proxy.dart';
 import 'package:perzutv/services/player/playback_cache_policy.dart';
 import 'package:perzutv/services/player/player_error_mapper.dart';
 import 'package:perzutv/services/storage/storage.dart';
@@ -289,6 +290,23 @@ abstract class _PlayerPlaybackController with Store {
     });
   }
 
+  /// 需要时启动 HLS 并发代理，返回走代理的播放地址。
+  ///
+  /// 任何一步不满足都返回原地址 —— 代理是**锦上添花**，绝不能因为它导致播不了。
+  Future<String> _preparePlaybackUrl(String url) async {
+    if (!GStorage.getSetting(SettingsKeys.hlsParallelProxy)) {
+      return url;
+    }
+    if (!url.contains('.m3u8')) {
+      return url;
+    }
+    final proxy = HlsParallelProxy.instance;
+    if (!proxy.ready) {
+      await proxy.start();
+    }
+    return proxy.wrap(url);
+  }
+
   Future<Player?> createVideoController(
     Map<String, String> httpHeaders,
     bool adBlockerEnabled, {
@@ -499,8 +517,11 @@ abstract class _PlayerPlaybackController with Store {
         }
       }
 
+      // 单连接限速的 CDN：把 HLS 地址换成走本地并发代理（见 hls_parallel_proxy.dart）。
+      // 开关关着、不是 m3u8、或代理起不来时，_preparePlaybackUrl 会原样返回，不影响播放。
+      final playbackUrl = await _preparePlaybackUrl(videoUrl());
       await player.open(
-        Media(videoUrl(),
+        Media(playbackUrl,
             start: Duration(seconds: offset), httpHeaders: httpHeaders),
         play: autoPlay,
       );

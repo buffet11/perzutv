@@ -37,6 +37,7 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
   late bool playerDisableAnimations;
   late bool forceAdBlocker;
   late bool autoSkipInsertAd;
+  late bool hlsParallelProxy;
   late bool autoPlayNext;
   late bool backgroundPlayback;
   late bool brightnessVolumeGesture;
@@ -78,6 +79,8 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
     forceAdBlocker = GStorage.getSetting<bool>(SettingsKeys.forceAdBlocker);
     autoSkipInsertAd =
         GStorage.getSetting<bool>(SettingsKeys.autoSkipInsertAd);
+    hlsParallelProxy =
+        GStorage.getSetting<bool>(SettingsKeys.hlsParallelProxy);
     playerLogLevel = GStorage.getSetting<int>(SettingsKeys.playerLogLevel);
 
     brightnessVolumeGesture =
@@ -385,6 +388,19 @@ class _PlayerSettingsPageState extends State<PlayerSettingsPage> {
                 description: Text('播放中进度突然归零时判定为插播广告，'
                     '自动跳回原来的位置。跳不动时只保留手动跳回按钮'),
                 initialValue: autoSkipInsertAd,
+              ),
+              SettingsTile.switchTile(
+                leading: Icons.speed_rounded,
+                onToggle: (value) async {
+                  hlsParallelProxy = value ?? !hlsParallelProxy;
+                  await GStorage.putSetting<bool>(
+                      SettingsKeys.hlsParallelProxy, hlsParallelProxy);
+                  setState(() {});
+                },
+                title: Text('并发下载加速（实验性）'),
+                description: Text('对单连接限速的源用 4 路并发拉分片，明显减少卡顿。'
+                    '失败会自动退回直连，出问题可关掉'),
+                initialValue: hlsParallelProxy,
               ),
               SettingsTile.switchTile(
                 leading: Icons.animation_rounded,
