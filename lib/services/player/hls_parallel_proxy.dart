@@ -76,6 +76,25 @@ class HlsParallelProxy {
     ..connectionTimeout = const Duration(seconds: 15)
     ..idleTimeout = const Duration(seconds: 30);
 
+  /// 等响应头的最长时间。
+  ///
+  /// ⚠️ 这条是必需的，`connectionTimeout` 顶替不了：它只覆盖「建立 TCP 连接」
+  /// 那一步。采集站 CDN 很常见的一种故障是 **TCP 连上了却不回响应头**
+  /// （日志里表现为 receiveTimeout 那一类），此时 `request.close()` 会
+  /// 永远不返回 —— 而代理一旦挂住就是整条预取链停死，播放器等分片等到天荒地老，
+  /// 用户看到的就是「缓冲条不动」。
+  static const Duration _headerTimeout = Duration(seconds: 20);
+
+  /// 分片体内**空闲**超时：连续这么久收不到任何字节才判定卡死。
+  ///
+  /// 刻意不用「固定总时长」来判：0.5 Mbps 的 CDN 下一个 3MB 分片本来就要 48 秒，
+  /// 按总时长卡会把「慢但能下完」的分片全部误杀，反而把好好的源判成坏源。
+  static const Duration _idleTimeout = Duration(seconds: 20);
+
+  /// 单个分片的整体上限，兜住「极慢但一直有零星字节」的连接，
+  /// 防止它无限占用预取窗口里的并发槽位。
+  static const Duration _downloadTimeout = Duration(seconds: 90);
+
   /// 实际对外端口（未启动时为 0）。
   int get port => _server?.port ?? 0;
 
@@ -278,6 +297,7 @@ class HlsParallelProxy {
     // 每来一个分片请求，就把窗口往前补满（不等结果，避免拖慢这次响应）
     final owner = _segToPlaylist[url];
     if (owner != null) {
+      _syncCursorTo(owner, url);
       unawaited(_pumpOnce(owner));
     }
 
@@ -300,7 +320,11 @@ class HlsParallelProxy {
 
   Future<Uint8List?> _download(String url) async {
     try {
-      return await _getBytes(url);
+      // 三层超时叠着用，缺一层都会留下「永久挂住」的口子：
+      //   1. connectionTimeout —— 连不上；
+      //   2. _getBytes 内部（_headerTimeout / _idleTimeout）—— 连上了但不回包；
+      //   3. 这里的整体上限 —— 极慢但一直有零星字节，会一直占着并发槽。
+      return await _getBytes(url).timeout(_downloadTimeout);
     } catch (error) {
       KazumiLogger().w('HlsProxy: 分片下载失败 $url', error: error);
       return null;
@@ -364,8 +388,29 @@ class HlsParallelProxy {
           }
         }),
       );
+    } catch (error) {
+      // 这里是 unawaited 调用的，抛出去就是未捕获异步异常。
+      KazumiLogger().w('HlsProxy: 预取窗口推进失败', error: error);
     } finally {
       _pumping.remove(playlistUrl);
+    }
+  }
+
+  /// 让预取游标跟上播放位置。
+  ///
+  /// 不跟会很难受：用户把进度条从第 1 分钟拖到第 40 分钟，游标还停在 0，
+  /// 下一个分片请求触发的预取就会去下 0、1、2、3 —— 全是用户已经跳过的内容，
+  /// 白占带宽和并发槽，正在看的位置反而抢不到。
+  void _syncCursorTo(String playlistUrl, String segmentUrl) {
+    final segments = _playlists[playlistUrl];
+    if (segments == null) return;
+    final index = segments.indexOf(segmentUrl);
+    if (index < 0) return;
+    final cursor = _cursors[playlistUrl] ?? 0;
+    // 正常播放时游标一直在请求位置前面，只有 seek 才会出现「请求落在游标之后」。
+    if (index > cursor) {
+      _cursors[playlistUrl] = index;
+      KazumiLogger().w('HlsProxy: 播放位置跳到第 $index 片，预取窗口同步前移');
     }
   }
 
@@ -387,13 +432,17 @@ class HlsParallelProxy {
         '(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36');
     // 采集站 CDN 常不看 Referer，但带上更稳
     request.headers.set(HttpHeaders.refererHeader, '${uri.scheme}://${uri.host}/');
-    final response = await request.close();
+    // 等响应头的超时不能省：TCP 已连上但不回包时，close() 会永久挂住，
+    // 进而让 _inflight 永不清空、预取窗口停死（见 _headerTimeout 的注释）。
+    final response = await request.close().timeout(_headerTimeout);
     if (response.statusCode != HttpStatus.ok) {
       await response.drain<void>();
       return null;
     }
     final builder = BytesBuilder(copy: false);
-    await for (final chunk in response) {
+    // Stream.timeout 默认行为是超时后往流里塞一个 TimeoutException，
+    // 语义正好是「两个数据块之间隔了多久」——也就是空闲超时，不是总时长。
+    await for (final chunk in response.timeout(_idleTimeout)) {
       builder.add(chunk);
     }
     return builder.takeBytes();
