@@ -204,7 +204,8 @@ class HlsParallelProxy {
   // playlist 重写
   // ---------------------------------------------------------------------------
 
-  Future<String> _fetchPlaylist(String url) async {
+  /// 拉取并重写 playlist。失败返回 null（调用方转 502，mpv 会重试/降级）。
+  Future<String?> _fetchPlaylist(String url) async {
     final raw = await _getString(url);
     if (raw == null) return null;
     if (!raw.contains('#EXTM3U')) return null;
@@ -372,7 +373,7 @@ class HlsParallelProxy {
   // HTTP 工具
   // ---------------------------------------------------------------------------
 
-  Future<String> _getString(String url) async {
+  Future<String?> _getString(String url) async {
     final bytes = await _getBytes(url);
     if (bytes == null) return null;
     return utf8.decode(bytes, allowMalformed: true);
