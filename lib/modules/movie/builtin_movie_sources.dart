@@ -32,13 +32,20 @@ const List<({String key, String name, String api})> _builtin = [
   (key: 'builtin_baidu', name: '百度资源', api: 'https://api.apibdzy.com'),
   (key: 'builtin_subo', name: '速播资源', api: 'https://subocaiji.com'),
   (key: 'builtin_haohua', name: '豪华资源', api: 'https://hhzyapi.com'),
+  // 2026-10-29 由高画质组降下来：《生化危机》实测真实码率只有 1.14 Mbps，
+  // 比同组普通源「电影天堂」（1.59 Mbps）还低，留在高画质组名不副实。
+  (key: 'builtin_hq_ffzy', name: '非凡资源', api: 'http://cj.ffzyapi.com'),
 ];
 
-/// 内置的**高画质**源 —— 默认不参与搜索，由设置里的总开关控制。
+/// 内置的**高画质**源，由设置里的总开关控制是否参与聚合搜索。
 ///
-/// 2026-10-02 实测（探测 40 个候选源，13 个存活，再对每源 × 6 部片
-/// 抓 m3u8 master 里的 `RESOLUTION` 与 `BANDWIDTH`；详见
-/// `tools/probe_hq_sources.py` / `tools/probe_hq_quality.py`）：
+/// **判据是分辨率，不是码率。** 采集站大量片源是 `1080x608` —— 那是 2.35:1
+/// 宽银幕按 1080 宽等比缩下来的，有效像素约 66 万，只有 `1920x1080`（207 万）
+/// 的三分之一。同一档内码率再高也只是「压缩瑕疵少一点」，和「清晰度高一档」
+/// 是两件事，不该混在一组里 —— 否则这个标签就没法当作选片依据了。
+///
+/// 2026-10-02 首轮实测（探测 40 个候选源，13 个存活，每源 × 6 部片抓 m3u8
+/// master 的 `RESOLUTION` 与 `BANDWIDTH`；见 `tools/probe_hq_sources.py`）：
 ///
 /// | 源 | 实测最高 | 6 部片中达到 1080p 的部数 | 搜索延迟 |
 /// |---|---|---|---|
@@ -46,24 +53,36 @@ const List<({String key, String name, String api})> _builtin = [
 /// | 最大资源 | 1280p | 3 / 6 | 2.4 s |
 /// | 非凡资源 | 1280p | 2 / 6 | 0.8 s |
 ///
-/// 结论：**只有光速资源是稳定 1080p**，另外两个是「部分内容能到 1080p」。
-/// 所以这一组叫「高画质候选」更准确 —— 开关的说明文案也是这么写的，不夸大。
+/// 2026-10-29 复测（`tools/check_lines.py` + `check_bitrate.py`，3 轮采样，
+/// 速度为最差轮的实测值）：
 ///
-/// 落选的：量子资源实测**稳定只有 608p**（它在普通组里，胜在延迟最低）；
-/// 魔都资源能到 1280p 但搜索要 8 s，太慢，不进内置。
+/// | 源 | 分辨率 | 真实码率 | 实测速度 | 速度/码率 |
+/// |---|---|---|---|---|
+/// | 360资源 | **1920x1080** | 3.42 Mbps | 3.49 ~ 3.85 | **1.02x** |
+/// | 光速资源 | 本轮抖动搜不到 | — | — | — |
+/// | 最大资源 | 本轮抖动搜不到 | — | — | — |
 ///
-/// 为什么默认关闭：它们是「更慢、更费流量」的源，普通用户不该为此买单；
-/// 想看高画质的用户主动打开。播放器侧不用做任何事 —— mpv 的 `hls-bitrate`
-/// 默认是 `INT_MAX`（见 mpv 源码 `options.c` 的 `.hls_bitrate = INT_MAX`），
-/// 本来就会挑码率最高的那一路。
+/// ⚠️ **360资源 的余量只有 1.02x。** 它的画质确实是全场最高，但那条 CDN 的
+/// 实际带宽几乎刚好等于码率，等于时刻在「刚好够用」的边缘跑，**没有缓冲空间**，
+/// 网络一抖就周期性卡顿。这不是源坏，是「画质顶满带宽」的必然结果 ——
+/// 想看流畅就换量子资源（1.63x 余量）。
+///
+/// 落选的：量子 / 电影天堂 / 非凡 都是 `1080x608`，属普通档。其中**量子资源
+/// 在同档里码率最高**（2.11 Mbps，对比电影天堂 1.59、非凡 1.14），是普通源里
+/// 观感最好的，但它仍然不是 1080p，所以不放进这一组。
+///
+/// 2026-10-28 由普通源提升：360资源 实测 `1920x1080`，而当时的高画质三兄弟
+/// （光速 / 最大 / 非凡）这部片都只有 `1080x608`。这也说明「高画质」是**逐片**的，
+/// 不是源的固有属性 —— 名单只能近似。
+///
+/// 2026-10-29 复核后**非凡资源降回普通组**：真实码率仅 1.14 Mbps，
+/// 比同组普通源电影天堂（1.59）还低，留在这一组名不副实。
+///
+/// 播放器侧不用做任何事 —— mpv 的 `hls-bitrate` 默认是 `INT_MAX`（见 mpv 源码
+/// `options.c` 的 `.hls_bitrate = INT_MAX`），本来就会挑码率最高的那一路。
 const List<({String key, String name, String api})> _builtinHighQuality = [
   (key: 'builtin_hq_gs', name: '光速资源', api: 'https://api.guangsuapi.com'),
   (key: 'builtin_hq_zuid', name: '最大资源', api: 'https://api.zuidapi.com'),
-  (key: 'builtin_hq_ffzy', name: '非凡资源', api: 'http://cj.ffzyapi.com'),
-  // 2026-10-28 由普通源提升：实测《生化危机》在 360资源 是 **1920x1080**，
-  // 而原来那三个「高画质」源（非凡 / 量子 / 电影天堂）这部片都只有 1080x608
-  // （宽度 1080、高 608，有效像素约为真 1080p 的三分之一）。
-  // 这说明「高画质」是**逐片**的，不是源的固有属性 —— 名单只能近似。
   (key: 'builtin_360', name: '360资源', api: 'https://360zy.com'),
 ];
 
@@ -109,10 +128,10 @@ const Set<String> builtinMovieSourceKeys = {
 };
 
 /// 内置高画质源的 key 集合。
-const Set<String> builtinHighQualitySourceKeys = {
-  'builtin_hq_gs',
-  'builtin_hq_zuid',
-  'builtin_hq_ffzy',
-  // 2026-10-28 提升
-  'builtin_360',
+///
+/// 从 [_builtinHighQuality] **派生**，而不是再硬编码一份 —— 两份名单迟早会
+/// 不同步，而且不会报错、只会静默给出错误的判定。本次重排（非凡资源降级）
+/// 就差点漏掉这里，所以干脆改成派生，从根上消掉这个可能。
+final Set<String> builtinHighQualitySourceKeys = {
+  for (final source in _builtinHighQuality) source.key,
 };

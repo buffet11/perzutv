@@ -22,7 +22,8 @@ class MovieSourceSettingsPage extends StatefulWidget {
 class _MovieSourceSettingsPageState extends State<MovieSourceSettingsPage> {
   List<MovieSource> _sources = const [];
 
-  /// 高画质源总开关（默认关）
+  /// 高画质源总开关。字段初值只是占位，真实值在 initState 里从存储读
+  /// （`SettingsKeys.enableHighQualityMovieSources` 默认 true）。
   bool _highQualityEnabled = false;
 
   /// 正在探活的源 key
@@ -226,9 +227,11 @@ class _MovieSourceSettingsPageState extends State<MovieSourceSettingsPage> {
               '${participating(highQuality)} 个参与搜索',
             ),
             bottomInfo: const Text(
-              '这些源实测能给到 1080p 及以上（只有「光速资源」是每部片都能到，'
-              '其余几个是部分内容能到）。代价是响应更慢、更费流量，所以默认关闭。\n'
-              '关掉时它们完全不参与搜索；打开后仍可逐个停用。',
+              '这些源实测能给到 1920x1080；其余源多为 1080x608，有效像素约为前者的'
+              '三分之一。代价是码率更高、更费流量 —— 带宽不够时反而更容易周期性'
+              '卡顿（例如 360资源 码率 3.42 Mbps，实测带宽也就 3.5 Mbps 上下，'
+              '几乎没有余量）。真遇到卡顿，换回普通源里的「量子资源」通常更流畅。\n'
+              '关掉后它们完全不参与搜索；打开时仍可逐个停用。',
               style: TextStyle(fontSize: 12),
             ),
             tiles: [
