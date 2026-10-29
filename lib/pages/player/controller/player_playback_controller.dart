@@ -329,6 +329,8 @@ abstract class _PlayerPlaybackController with Store {
     _autoSkipStrikes = 0;
     _autoSkipDisabled = false;
     _lastAutoSkipAt = null;
+    _lastSkipTarget = null;
+    _adSeekAttempts = 0;
     _playbackHeaders = httpHeaders;
     _playbackAdBlocker = adBlockerEnabled;
     _playbackSourceFormat = videoSourceFormat;
@@ -828,6 +830,23 @@ abstract class _PlayerPlaybackController with Store {
   /// 就是无限循环。改成硬开关，换集/重开播放时在 createVideoController 里复位。
   bool _autoSkipDisabled = false;
 
+  /// 上一次自动跳转的目标位置 —— 「落点是广告」时用来做位移重试的基准。
+  Duration? _lastSkipTarget;
+
+  /// 因「落点是广告」已经位移重试过几次（最多 2 次，防止一路往后跳掉整部片）。
+  int _adSeekAttempts = 0;
+
+  /// 落点被广告污染时，每次往后挪多少。
+  ///
+  /// 150 秒是按实测定的：同一部片（生化危机3）mpv 报的 duration 是 1:36:08，
+  /// 而 m3u8 清单按 EXTINF 累加只有 1:34:06 —— **多的 122 秒就是广告**。
+  /// 而且那段广告的 PTS 是连续重排过的（相邻分片首尾严格衔接，无任何回退），
+  /// 所以「PTS 断层」这个判据也失效，只能靠位置硬跨。
+  ///
+  /// 代价要认：一次最多多跳过 150 秒正片。但对比「看两分钟赌博广告」，
+  /// 用户普遍更愿意接受前者 —— 而且进度条上看得见跳到了哪，可以自己拖回来。
+  static const Duration adShiftStep = Duration(seconds: 150);
+
   /// 检测到插播广告 → 越过整个广告段。
   ///
   /// 先看**当前流的总时长**，它决定广告是什么形态、该用哪种跳过方式：
@@ -867,6 +886,54 @@ abstract class _PlayerPlaybackController with Store {
     final now = DateTime.now();
     final last = _lastAutoSkipAt;
     if (last != null && now.difference(last) < const Duration(seconds: 60)) {
+      // 3 秒内又掉位：这**不是「广告又来了」**，而是上一次 seek 的落点本身就是广告。
+      //
+      // 实测依据（360资源《生化危机3》，时长 1:36:08）：playlist 共 2823 个分片，
+      // 其中 2821 个都是 2.0 秒、#EXT-X-DISCONTINUITY 为 0、分片全在同一域名。
+      // 也就是说广告被切成**同样 2 秒的分片**混在正片里，从清单上完全看不出哪几片
+      // 是广告。mpv 按 EXTINF 找到第 235 片去播，那片恰好是广告，播 1 秒后 PTS 归零，
+      // 于是又被拽回开头 —— 表现就是「跳了，但一秒后广告又出来」。
+      //
+      // 这种情况再 seek 回原断点毫无意义（只会落回同一段广告），
+      // 所以改为**往后挪过广告区间**，落到广告之后的真正片段上。
+      if (now.difference(last) < const Duration(seconds: 3)) {
+        if (_adSeekAttempts < 2) {
+          _adSeekAttempts++;
+          final shifted = (_lastSkipTarget ?? target) + adShiftStep;
+          if (shifted < total - const Duration(seconds: 5)) {
+            KazumiLogger().w(
+              'AdSkip: 落点本身就是广告（分片级插入、清单无任何标记），'
+              '跳过 ${adShiftStep.inSeconds} 秒再试，目标 $shifted',
+            );
+            KazumiDialog.showToast(
+              message: '广告正卡在这个位置，已向前跳过 '
+                  '${adShiftStep.inSeconds} 秒（进度条可自行拖回）',
+            );
+            _lastSkipTarget = shifted;
+            _lastAutoSkipAt = now;
+            try {
+              // 标记为用户 seek，避免位移后的位置变化又触发一轮检测
+              markUserSeek();
+              await mediaPlayer?.seek(shifted);
+              currentPosition = shifted;
+              positionBeforeDrop.value = null;
+            } catch (error) {
+              KazumiLogger().w('AdSkip: 位移 seek 失败', error: error);
+            }
+            return;
+          }
+        }
+        _autoSkipDisabled = true;
+        KazumiLogger().w(
+          'AdSkip: 位移两次仍落回广告，本次播放停止自动跳过。'
+          '这个源把广告切碎混在正片分片里，清单层面无法区分，建议换一条线路',
+        );
+        KazumiDialog.showToast(
+          message: '这条线路的广告绕不过去，建议在详情页换一条线路',
+        );
+        return;
+      }
+
       _autoSkipStrikes++;
       if (_autoSkipStrikes >= 2) {
         _autoSkipDisabled = true;
@@ -881,12 +948,16 @@ abstract class _PlayerPlaybackController with Store {
     }
 
     _autoSkipStrikes = 0;
+    _adSeekAttempts = 0;
     _lastAutoSkipAt = now;
 
     if (target < total) {
       // 常规情形：时间轴看起来还是整片的，先按常规 seek。
       try {
         KazumiLogger().w('AdSkip: 检测到插播广告，尝试直接跳回 $target（时长 $total）');
+        // 记下这次的目标：若 3 秒内又掉位，说明落点落在广告分片上，
+        // 位移重试要以它为基准往后挪（见上面冷却段的注释）。
+        _lastSkipTarget = target;
         await mediaPlayer?.seek(target);
         currentPosition = target;
         positionBeforeDrop.value = null;
