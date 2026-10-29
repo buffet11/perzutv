@@ -539,6 +539,13 @@ abstract class _PlayerPlaybackController with Store {
       // 单连接限速的 CDN：把 HLS 地址换成走本地并发代理（见 hls_parallel_proxy.dart）。
       // 开关关着、不是 m3u8、或代理起不来时，_preparePlaybackUrl 会原样返回，不影响播放。
       final playbackUrl = await _preparePlaybackUrl(videoUrl());
+      // 记一条播放地址：排查「广告/画质」问题时，第一步就得先确认
+      // 播放器实际打开的是哪条流 —— 同一个源不同条目、甚至同一 URL 在不同
+      // CDN 节点上可能是不同版本，凭搜索结果页猜会一路猜错。
+      KazumiLogger().w(
+        'PlayerController: 打开流 ${_shortUrl(playbackUrl)}'
+        '（来源 ${_shortUrl(videoUrl())}，格式 $videoSourceFormat）',
+      );
       await player.open(
         Media(playbackUrl,
             start: Duration(seconds: offset), httpHeaders: httpHeaders),
@@ -838,14 +845,17 @@ abstract class _PlayerPlaybackController with Store {
 
   /// 落点被广告污染时，每次往后挪多少。
   ///
-  /// 150 秒是按实测定的：同一部片（生化危机3）mpv 报的 duration 是 1:36:08，
-  /// 而 m3u8 清单按 EXTINF 累加只有 1:34:06 —— **多的 122 秒就是广告**。
-  /// 而且那段广告的 PTS 是连续重排过的（相邻分片首尾严格衔接，无任何回退），
-  /// 所以「PTS 断层」这个判据也失效，只能靠位置硬跨。
+  /// 30 秒是按用户实测定的：这类源的插播广告**约 20 秒**。取 30 是为了留一点
+  /// 余量能一次跨过去，又不会一下跳过太多正片。
   ///
-  /// 代价要认：一次最多多跳过 150 秒正片。但对比「看两分钟赌博广告」，
-  /// 用户普遍更愿意接受前者 —— 而且进度条上看得见跳到了哪，可以自己拖回来。
-  static const Duration adShiftStep = Duration(seconds: 150);
+  /// （曾经按「mpv 报的时长比清单多 122 秒」推测广告长 2 分钟，放到了 150 秒 ——
+  /// 那个推断不成立：同一个源可能存在多个条目/多条 CDN 版本，时长差不能直接
+  /// 当成广告长度。教训：广告时长以用户实际观察为准，不要从时长差反推。）
+  static const Duration adShiftStep = Duration(seconds: 30);
+
+  /// 位移最多试几次。按 30 秒一步，3 次可以跨过最多 90 秒的广告，
+  /// 同时把「一路往后跳掉整部片」的风险限制住。
+  static const int adShiftMaxAttempts = 3;
 
   /// 检测到插播广告 → 越过整个广告段。
   ///
@@ -897,17 +907,13 @@ abstract class _PlayerPlaybackController with Store {
       // 这种情况再 seek 回原断点毫无意义（只会落回同一段广告），
       // 所以改为**往后挪过广告区间**，落到广告之后的真正片段上。
       if (now.difference(last) < const Duration(seconds: 3)) {
-        if (_adSeekAttempts < 2) {
+        if (_adSeekAttempts < adShiftMaxAttempts) {
           _adSeekAttempts++;
           final shifted = (_lastSkipTarget ?? target) + adShiftStep;
           if (shifted < total - const Duration(seconds: 5)) {
             KazumiLogger().w(
               'AdSkip: 落点本身就是广告（分片级插入、清单无任何标记），'
-              '跳过 ${adShiftStep.inSeconds} 秒再试，目标 $shifted',
-            );
-            KazumiDialog.showToast(
-              message: '广告正卡在这个位置，已向前跳过 '
-                  '${adShiftStep.inSeconds} 秒（进度条可自行拖回）',
+              '第 $_adSeekAttempts 次位移 ${adShiftStep.inSeconds}s → $shifted',
             );
             _lastSkipTarget = shifted;
             _lastAutoSkipAt = now;
@@ -925,7 +931,7 @@ abstract class _PlayerPlaybackController with Store {
         }
         _autoSkipDisabled = true;
         KazumiLogger().w(
-          'AdSkip: 位移两次仍落回广告，本次播放停止自动跳过。'
+          'AdSkip: 位移 ${adShiftMaxAttempts} 次仍落回广告，本次播放停止自动跳过。'
           '这个源把广告切碎混在正片分片里，清单层面无法区分，建议换一条线路',
         );
         KazumiDialog.showToast(
@@ -1046,6 +1052,18 @@ abstract class _PlayerPlaybackController with Store {
     final m = d.inMinutes.remainder(60).toString().padLeft(2, '0');
     final s = d.inSeconds.remainder(60).toString().padLeft(2, '0');
     return h > 0 ? '$h:$m:$s' : '$m:$s';
+  }
+
+  /// 日志用的短 URL：去掉查询串（里面常有很长的签名 token），路径过长也截断。
+  String _shortUrl(String url) {
+    try {
+      final uri = Uri.parse(url);
+      final path =
+          uri.path.length > 64 ? '${uri.path.substring(0, 64)}…' : uri.path;
+      return '${uri.host}$path';
+    } catch (_) {
+      return url.length > 96 ? '${url.substring(0, 96)}…' : url;
+    }
   }
 
   /// 用户主动 seek 时调用，把接下来的位置变化排除在断点检测之外。
