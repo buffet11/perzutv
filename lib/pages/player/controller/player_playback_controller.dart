@@ -326,8 +326,6 @@ abstract class _PlayerPlaybackController with Store {
     startOffset = offset;
     // 自动跳过广告的两个状态跟着「一次新播放」重置：上一部片里判定为
     // 「时间轴异常」不该连累下一部片。
-    _adProbing = false;
-    _adProbingAt = null;
     _waitingAdEnd = false;
     _waitingBreakpoint = null;
     // 学习表的命名空间跟当前源走：换集/换片自动隔离，不会把 A 集的
@@ -821,25 +819,12 @@ abstract class _PlayerPlaybackController with Store {
         DateTime.now().difference(seekAt) < const Duration(seconds: 3)) {
       return;
     }
-    // 等待广告自然播完：这期间 position 归零是正常现象（广告还在播），
-    // 全部忽略。position 跳回 ≥5s 就是正片分片 PTS 恢复、广告结束的信号 ——
-    // 同时把这个边界写入学习表，下次同一位置直接精准跳过。
+    // 等待广告播完（8 倍速静音中）：这期间 position 归零是正常现象（广告还在
+    // 播），全部忽略。position 跳回 ≥5s 就是正片分片 PTS 恢复、广告结束的信号
+    // —— 恢复正常倍速，并把边界写入学习表，下次同一位置直接精准跳过。
     if (_waitingAdEnd) {
       if (next >= const Duration(seconds: 5)) {
-        _waitingAdEnd = false;
-        _adProbing = false;
-        positionBeforeDrop.value = null;
-        final bp = _waitingBreakpoint;
-        _waitingBreakpoint = null;
-        if (bp != null) {
-          _learnedAdEnds[_adLearnKey(bp)] = next.inSeconds;
-          KazumiLogger().w(
-            'AdSkip: 广告播完，位置回到 $next —— 已学习边界'
-            '（断点 $bp → 结束 ${next.inSeconds}s），下次同位置直接精准跳过',
-          );
-        } else {
-          KazumiLogger().w('AdSkip: 广告段播完，位置回到 $next');
-        }
+        unawaited(_leaveWaitMode(next));
       }
       return;
     }
@@ -851,9 +836,6 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
-  /// 试探的时刻 —— 用于判断「3 秒内又归零」（落点也是广告）。
-  DateTime? _adProbingAt;
-
   /// 位移用完后进入的「等广告播完」模式。
   ///
   /// 不再 seek 的理由：每多 seek 一次就多损失一段剧情（用户实测 30 秒步长
@@ -864,13 +846,6 @@ abstract class _PlayerPlaybackController with Store {
 
   /// 等待模式对应的断点 —— 广告结束、位置跳变时用它作为学习表的 key。
   Duration? _waitingBreakpoint;
-
-  /// 是否已经做过「跳回断点」的试探。
-  ///
-  /// 掉位后先试探一次（有些广告 seek 回去就恢复了）；若 3 秒内又归零，
-  /// 说明落点也是广告，此时**绝不盲跳 N 秒去赌**（时间轴错位的流上
-  /// seek 落点不可控，用户实测连跳两次多吃 20 秒剧情），直接转等待模式。
-  bool _adProbing = false;
 
   /// 已学习的广告边界：`源地址:断点取整5秒 → 广告结束时的 position 秒`。
   ///
@@ -957,42 +932,59 @@ abstract class _PlayerPlaybackController with Store {
       _learnedAdEnds.remove(learnKey);
     }
 
-    // ② 试探：seek 回断点。若 3 秒内又归零 = 落点也是广告 → 转等待，绝不盲跳。
-    final probing = _adProbing &&
-        _adProbingAt != null &&
-        now.difference(_adProbingAt!) < const Duration(seconds: 3);
-    if (probing) {
-      _adProbing = false;
-      _enterWaitMode(target);
-      return;
-    }
-
-    _adProbing = true;
-    _adProbingAt = now;
-    KazumiLogger().w(
-      'AdSkip: 检测到插播广告（断点 $target，时长 $total），先跳回断点试探',
-    );
-    try {
-      markUserSeek();
-      await mediaPlayer?.seek(target);
-      currentPosition = target;
-      positionBeforeDrop.value = null;
-    } catch (error) {
-      KazumiLogger().w('AdSkip: 跳回断点失败，转等待模式', error: error);
-      _adProbing = false;
-      _enterWaitMode(target);
-    }
+    // ② 未学习过：**不 seek**。用户实测证明 seek 只会把广告从头再放一遍
+    //    （「广告全按两次出现」就是试探 seek 造成的），且时间轴错位的流上
+    //    seek 落点不可控。直接 8 倍速静音等它播完 —— 20 秒广告 2.5 秒过去，
+    //    不动时间轴，零剧情损失，播完的跳变顺便写入学习表。
+    await _enterWaitMode(target);
   }
 
-  /// 进入「等广告播完」模式：停止一切 seek，等 position 跳变。
-  void _enterWaitMode(Duration breakpoint) {
+  /// 进入「等广告播完」模式：不 seek，把播放速度拉到 8 倍并静音。
+  ///
+  /// 为什么用倍速而不是 seek：这条流的时间轴错位（mpv 时长比清单多 122 秒），
+  /// seek 落点不可控、还会把广告从头重播一遍；而 `speed` 是播放属性、
+  /// 完全不碰时间轴 —— 广告播完的跳变信号照常工作，20 秒广告 2.5 秒过去。
+  Future<void> _enterWaitMode(Duration breakpoint) async {
     _waitingAdEnd = true;
     _waitingBreakpoint = breakpoint;
     positionBeforeDrop.value = null;
     KazumiLogger().w(
-      'AdSkip: 确认这段广告绕不开（断点 $breakpoint），等它播完 —— '
+      'AdSkip: 广告绕不开也不硬跳（断点 $breakpoint），8 倍速静音等它播完 —— '
       '结束时的位置跳变会记入学习表，下次同位置直接精准跳过',
     );
+    await _setMpvProps(const {'speed': '8', 'mute': 'yes'});
+  }
+
+  /// 退出等待模式：恢复用户自己的倍速和声音，并把广告边界写入学习表。
+  Future<void> _leaveWaitMode(Duration next) async {
+    final bp = _waitingBreakpoint;
+    _waitingAdEnd = false;
+    _waitingBreakpoint = null;
+    positionBeforeDrop.value = null;
+    if (bp != null) {
+      _learnedAdEnds[_adLearnKey(bp)] = next.inSeconds;
+      KazumiLogger().w(
+        'AdSkip: 广告播完，位置回到 $next —— 已学习边界'
+        '（断点 $bp → 结束 ${next.inSeconds}s），下次同位置直接精准跳过',
+      );
+    } else {
+      KazumiLogger().w('AdSkip: 广告段播完，位置回到 $next');
+    }
+    await _setMpvProps({'speed': '$playerSpeed', 'mute': 'no'});
+  }
+
+  /// 设置 mpv 原生属性（speed / mute 这类播放属性，不碰时间轴）。
+  Future<void> _setMpvProps(Map<String, String> props) async {
+    final player = mediaPlayer;
+    if (player == null) return;
+    try {
+      final pp = player.platform as NativePlayer;
+      for (final entry in props.entries) {
+        await pp.setProperty(entry.key, entry.value);
+      }
+    } catch (error) {
+      KazumiLogger().w('AdSkip: 设置 mpv 属性失败', error: error);
+    }
   }
 
   /// 广告是独立播放列表时的跳过方式：重新加载正片地址，从 [target] 起播。
@@ -1073,10 +1065,12 @@ abstract class _PlayerPlaybackController with Store {
   /// 用户主动 seek 时调用，把接下来的位置变化排除在断点检测之外。
   void markUserSeek() {
     _lastUserSeekAt = DateTime.now();
-    // 用户主动动了进度条 = 接管播放：退出等待模式、取消试探状态，
-    // 否则广告结束后自动恢复正片时会被误当成异常。
-    _waitingAdEnd = false;
-    _adProbing = false;
+    // 用户主动动了进度条 = 接管播放：若正在 8 倍速等广告，恢复正常倍速和声音。
+    if (_waitingAdEnd) {
+      _waitingAdEnd = false;
+      _waitingBreakpoint = null;
+      unawaited(_setMpvProps({'speed': '$playerSpeed', 'mute': 'no'}));
+    }
   }
 
   /// 跳回断点之后清掉标记，按钮恢复成「快进 30 秒」。
