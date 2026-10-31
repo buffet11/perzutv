@@ -331,6 +331,7 @@ abstract class _PlayerPlaybackController with Store {
     _lastAutoSkipAt = null;
     _lastSkipTarget = null;
     _adSeekAttempts = 0;
+    _waitingAdEnd = false;
     _playbackHeaders = httpHeaders;
     _playbackAdBlocker = adBlockerEnabled;
     _playbackSourceFormat = videoSourceFormat;
@@ -819,6 +820,16 @@ abstract class _PlayerPlaybackController with Store {
         DateTime.now().difference(seekAt) < const Duration(seconds: 3)) {
       return;
     }
+    // 等待广告自然播完：这期间 position 归零是正常现象（广告还在播），
+    // 全部忽略。position 跳回 ≥5s 就是正片分片 PTS 恢复、广告结束的信号。
+    if (_waitingAdEnd) {
+      if (next >= const Duration(seconds: 5)) {
+        _waitingAdEnd = false;
+        positionBeforeDrop.value = null;
+        KazumiLogger().w('AdSkip: 广告段播完，位置已自然回到 $next，退出等待');
+      }
+      return;
+    }
     if (prev >= const Duration(seconds: 5) &&
         next <= const Duration(seconds: 2) &&
         positionBeforeDrop.value != prev) {
@@ -840,22 +851,29 @@ abstract class _PlayerPlaybackController with Store {
   /// 上一次自动跳转的目标位置 —— 「落点是广告」时用来做位移重试的基准。
   Duration? _lastSkipTarget;
 
-  /// 因「落点是广告」已经位移重试过几次（最多 2 次，防止一路往后跳掉整部片）。
+  /// 因「落点是广告」已经位移重试过几次（最多 [adShiftMaxAttempts] 次）。
   int _adSeekAttempts = 0;
 
-  /// 落点被广告污染时，每次往后挪多少。
+  /// 位移用完后进入的「等广告播完」模式。
   ///
-  /// 30 秒是按用户实测定的：这类源的插播广告**约 20 秒**。取 30 是为了留一点
-  /// 余量能一次跨过去，又不会一下跳过太多正片。
-  ///
-  /// （曾经按「mpv 报的时长比清单多 122 秒」推测广告长 2 分钟，放到了 150 秒 ——
-  /// 那个推断不成立：同一个源可能存在多个条目/多条 CDN 版本，时长差不能直接
-  /// 当成广告长度。教训：广告时长以用户实际观察为准，不要从时长差反推。）
-  static const Duration adShiftStep = Duration(seconds: 30);
+  /// 不再 seek 的理由：每多 seek 一次就多损失一段剧情（用户实测 30 秒步长
+  /// 连跳两次跳掉 20 秒正片）。而广告分片的 PTS 归零，播完后下一个正片分片
+  /// 会把 position 拉回 ≥5s —— 那个跳变就是「广告结束」的天然信号，
+  /// [_detectPositionDrop] 看到跳变就退出等待，正片自动接上，零剧情损失。
+  bool _waitingAdEnd = false;
 
-  /// 位移最多试几次。按 30 秒一步，3 次可以跨过最多 90 秒的广告，
-  /// 同时把「一路往后跳掉整部片」的风险限制住。
-  static const int adShiftMaxAttempts = 3;
+  /// 落点被广告污染时，**首次**往后挪多少。
+  ///
+  /// 22 秒 = 广告实测约 20 秒 + 2 秒余量。之前用 30 秒，用户实测反馈：
+  /// 连跳两次会连带跳掉 20 秒正常剧情 —— 因为每多 10 秒步长就多损失 10 秒正片。
+  static const Duration adShiftStep = Duration(seconds: 22);
+
+  /// 后续小步步长。首次没跨过去（比如两个广告连播）时，用小步挪，
+  /// 宁可多试一次也别多跳剧情。
+  static const Duration adShiftFineStep = Duration(seconds: 8);
+
+  /// 位移最多试几次。之后改为等广告自然播完（见 [_waitingAdEnd]）。
+  static const int adShiftMaxAttempts = 2;
 
   /// 检测到插播广告 → 越过整个广告段。
   ///
@@ -909,11 +927,13 @@ abstract class _PlayerPlaybackController with Store {
       if (now.difference(last) < const Duration(seconds: 3)) {
         if (_adSeekAttempts < adShiftMaxAttempts) {
           _adSeekAttempts++;
-          final shifted = (_lastSkipTarget ?? target) + adShiftStep;
+          // 首次按「广告 20 秒 + 余量」跨；之后小步挪，尽量少跳正片。
+          final shift = _adSeekAttempts == 1 ? adShiftStep : adShiftFineStep;
+          final shifted = (_lastSkipTarget ?? target) + shift;
           if (shifted < total - const Duration(seconds: 5)) {
             KazumiLogger().w(
               'AdSkip: 落点本身就是广告（分片级插入、清单无任何标记），'
-              '第 $_adSeekAttempts 次位移 ${adShiftStep.inSeconds}s → $shifted',
+              '第 $_adSeekAttempts 次位移 ${shift.inSeconds}s → $shifted',
             );
             _lastSkipTarget = shifted;
             _lastAutoSkipAt = now;
@@ -929,13 +949,15 @@ abstract class _PlayerPlaybackController with Store {
             return;
           }
         }
-        _autoSkipDisabled = true;
+        // 位移用完仍落在广告里：**不再硬跳**。每多 seek 一次就多损失一段剧情
+        // （这正是用户反馈的问题），而广告分片的 PTS 归零、播完后正片分片会把
+        // position 拉回 ≥5s —— 那个跳变就是「广告结束」的天然信号，
+        // 到时候正片自动接上，零剧情损失。见 _detectPositionDrop 的等待分支。
+        _waitingAdEnd = true;
+        positionBeforeDrop.value = null;
         KazumiLogger().w(
-          'AdSkip: 位移 ${adShiftMaxAttempts} 次仍落回广告，本次播放停止自动跳过。'
-          '这个源把广告切碎混在正片分片里，清单层面无法区分，建议换一条线路',
-        );
-        KazumiDialog.showToast(
-          message: '这条线路的广告绕不过去，建议在详情页换一条线路',
+          'AdSkip: 位移 $_adSeekAttempts 次仍落在广告里，停止 seek，'
+          '改为等广告播完（position 跳回 ≥5s 即视为结束）',
         );
         return;
       }
@@ -1069,6 +1091,9 @@ abstract class _PlayerPlaybackController with Store {
   /// 用户主动 seek 时调用，把接下来的位置变化排除在断点检测之外。
   void markUserSeek() {
     _lastUserSeekAt = DateTime.now();
+    // 用户主动动了进度条 = 接管播放，退出「等广告播完」的等待模式，
+    // 否则广告结束后自动恢复正片时会被误当成异常。
+    _waitingAdEnd = false;
   }
 
   /// 跳回断点之后清掉标记，按钮恢复成「快进 30 秒」。
