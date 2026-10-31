@@ -326,12 +326,13 @@ abstract class _PlayerPlaybackController with Store {
     startOffset = offset;
     // 自动跳过广告的两个状态跟着「一次新播放」重置：上一部片里判定为
     // 「时间轴异常」不该连累下一部片。
-    _autoSkipStrikes = 0;
-    _autoSkipDisabled = false;
-    _lastAutoSkipAt = null;
-    _lastSkipTarget = null;
-    _adSeekAttempts = 0;
+    _adProbing = false;
+    _adProbingAt = null;
     _waitingAdEnd = false;
+    _waitingBreakpoint = null;
+    // 学习表的命名空间跟当前源走：换集/换片自动隔离，不会把 A 集的
+    // 广告边界错用到 B 集。Map 本身不清 —— 旧条目不再命中，无副作用。
+    _adLearnSource = videoUrl();
     _playbackHeaders = httpHeaders;
     _playbackAdBlocker = adBlockerEnabled;
     _playbackSourceFormat = videoSourceFormat;
@@ -821,12 +822,24 @@ abstract class _PlayerPlaybackController with Store {
       return;
     }
     // 等待广告自然播完：这期间 position 归零是正常现象（广告还在播），
-    // 全部忽略。position 跳回 ≥5s 就是正片分片 PTS 恢复、广告结束的信号。
+    // 全部忽略。position 跳回 ≥5s 就是正片分片 PTS 恢复、广告结束的信号 ——
+    // 同时把这个边界写入学习表，下次同一位置直接精准跳过。
     if (_waitingAdEnd) {
       if (next >= const Duration(seconds: 5)) {
         _waitingAdEnd = false;
+        _adProbing = false;
         positionBeforeDrop.value = null;
-        KazumiLogger().w('AdSkip: 广告段播完，位置已自然回到 $next，退出等待');
+        final bp = _waitingBreakpoint;
+        _waitingBreakpoint = null;
+        if (bp != null) {
+          _learnedAdEnds[_adLearnKey(bp)] = next.inSeconds;
+          KazumiLogger().w(
+            'AdSkip: 广告播完，位置回到 $next —— 已学习边界'
+            '（断点 $bp → 结束 ${next.inSeconds}s），下次同位置直接精准跳过',
+          );
+        } else {
+          KazumiLogger().w('AdSkip: 广告段播完，位置回到 $next');
+        }
       }
       return;
     }
@@ -838,21 +851,8 @@ abstract class _PlayerPlaybackController with Store {
     }
   }
 
-  /// 自动跳过的冷却起点与连续触发计数（防横跳）。
-  DateTime? _lastAutoSkipAt;
-  int _autoSkipStrikes = 0;
-
-  /// 判定为「该源时间轴异常」后，**本次播放内**不再自动动手。
-  ///
-  /// 之前只靠 60 秒冷却间接实现，但冷却一过又会重试 —— 对每段都重置 PTS 的源
-  /// 就是无限循环。改成硬开关，换集/重开播放时在 createVideoController 里复位。
-  bool _autoSkipDisabled = false;
-
-  /// 上一次自动跳转的目标位置 —— 「落点是广告」时用来做位移重试的基准。
-  Duration? _lastSkipTarget;
-
-  /// 因「落点是广告」已经位移重试过几次（最多 [adShiftMaxAttempts] 次）。
-  int _adSeekAttempts = 0;
+  /// 试探的时刻 —— 用于判断「3 秒内又归零」（落点也是广告）。
+  DateTime? _adProbingAt;
 
   /// 位移用完后进入的「等广告播完」模式。
   ///
@@ -862,46 +862,55 @@ abstract class _PlayerPlaybackController with Store {
   /// [_detectPositionDrop] 看到跳变就退出等待，正片自动接上，零剧情损失。
   bool _waitingAdEnd = false;
 
-  /// 落点被广告污染时，**首次**往后挪多少。
+  /// 等待模式对应的断点 —— 广告结束、位置跳变时用它作为学习表的 key。
+  Duration? _waitingBreakpoint;
+
+  /// 是否已经做过「跳回断点」的试探。
   ///
-  /// 22 秒 = 广告实测约 20 秒 + 2 秒余量。之前用 30 秒，用户实测反馈：
-  /// 连跳两次会连带跳掉 20 秒正常剧情 —— 因为每多 10 秒步长就多损失 10 秒正片。
-  static const Duration adShiftStep = Duration(seconds: 22);
+  /// 掉位后先试探一次（有些广告 seek 回去就恢复了）；若 3 秒内又归零，
+  /// 说明落点也是广告，此时**绝不盲跳 N 秒去赌**（时间轴错位的流上
+  /// seek 落点不可控，用户实测连跳两次多吃 20 秒剧情），直接转等待模式。
+  bool _adProbing = false;
 
-  /// 后续小步步长。首次没跨过去（比如两个广告连播）时，用小步挪，
-  /// 宁可多试一次也别多跳剧情。
-  static const Duration adShiftFineStep = Duration(seconds: 8);
+  /// 已学习的广告边界：`源地址:断点取整5秒 → 广告结束时的 position 秒`。
+  ///
+  /// 为什么需要：这个源的广告无法从清单/文件名/PTS 识别（三层判据全失效），
+  /// seek(断点+N) 又受时间轴错位影响落点不可控 —— 唯一可靠的边界信号是
+  /// **广告播完时 position 的自然跳变**。所以第一次遇到某位置的广告只能
+  /// 等它播完（顺便学习边界），之后同位置就能直接 seek 到学到的结束点，
+  /// 精准跳过、零剧情损失。同一播放会话内有效（进程退出即清空）。
+  final Map<String, int> _learnedAdEnds = <String, int>{};
 
-  /// 位移最多试几次。之后改为等广告自然播完（见 [_waitingAdEnd]）。
-  static const int adShiftMaxAttempts = 2;
+  /// 学习表的命名空间：当前播放的源地址。换集/换片时 key 自动隔离，
+  /// 不会把 A 集学到的边界错用到 B 集上。
+  String _adLearnSource = '';
+
+  String _adLearnKey(Duration breakpoint) =>
+      '$_adLearnSource:${(breakpoint.inSeconds ~/ 5) * 5}';
 
   /// 检测到插播广告 → 越过整个广告段。
   ///
-  /// 先看**当前流的总时长**，它决定广告是什么形态、该用哪种跳过方式：
+  /// **设计演进（重要，别退回去）**：最初是「seek 回断点」，之后改成
+  /// 「seek 回断点 + 盲跳 N 秒跨过广告区」，都被用户实测否决 —— 这个源的广告
+  /// 被切成 2 秒分片无缝混进正片（清单/文件名/PTS 三层判据全失效），
+  /// 且 mpv 时长（1:36:08）与清单总长（1:34:06）差 122 秒，**时间轴本身错位**，
+  /// seek(断点+N) 的落点根本不可控，实测连跳两次多吃 20 秒剧情。
   ///
-  /// - `target < total`：广告只是把播放位置打回了开头，**时间轴还是整片的**。
-  ///   直接 `seek(target)` 即可，无黑屏、无中断。
+  /// 现行方案是**学习式精准跳过**，唯一可靠的边界信号是
+  /// 「广告播完时 position 的自然跳变」（广告分片 PTS 归零，播完正片分片
+  /// 把它拉回 ≥5s）：
   ///
-  /// - `target >= total`：广告是**独立播放列表** —— 播放器被切到了一条时长只有
-  ///   几十秒的流上，`duration` 也跟着变成了广告长度。在这种流里 seek 到第 30
-  ///   分钟必然失败（目标超出范围），所以只能**重新 open 正片地址并从断点起播**。
-  ///   代价是黑屏 1~2 秒，但比盯着赌博广告强。
+  ///   1. 掉位 → 查学习表，命中 → 直接 seek 到学到的结束点（精准、零剧情损失）；
+  ///   2. 未命中 → seek 回断点**试探**（有些广告跳回去就恢复了）；
+  ///   3. 3 秒内又归零 = 落点也是广告 → **绝不盲跳**，转等待模式；
+  ///   4. 等待模式：不 seek，等广告播完的跳变 → 把边界写入学习表。
   ///
-  /// 四层保护，任何一条不满足就只保留「手动跳回」按钮、不自动动手：
-  ///   1. 用户开着「自动跳过插播广告」开关；
-  ///   2. 本次播放内没有判定过「时间轴异常」；
-  ///   3. 60 秒冷却，避免短时间内反复触发；
-  ///   4. 冷却期内又触发第二次 → 说明这条路不管用，就此收手交回给用户。
+  /// 也就是说：同一位置的广告，第一次要看完（顺便学边界），之后秒跳。
   ///
-  /// ⚠️ 所有分支都必须写 WARNING 级日志。之前这里全是静默 `return`，用户反馈
-  /// 广告还在时完全无从判断走了哪条路径 —— 而 `i()` 级别的日志根本不落盘。
+  /// ⚠️ 所有分支都必须写 WARNING 级日志（`i()` 不落盘，现场会一片空白）。
   Future<void> _tryAutoSkipAd(Duration target) async {
     if (!GStorage.getSetting(SettingsKeys.autoSkipInsertAd)) {
       _logSkipSkip('开关已关闭');
-      return;
-    }
-    if (_autoSkipDisabled) {
-      _logSkipSkip('本次播放已判定时间轴异常，不再自动跳过');
       return;
     }
 
@@ -911,106 +920,79 @@ abstract class _PlayerPlaybackController with Store {
       return;
     }
 
+    // 独立播放列表形态：断点超出当前时长，seek 必然失败，只能重新加载正片。
+    if (target >= total) {
+      KazumiLogger().w(
+        'AdSkip: 断点 $target 超出当前时长 $total，广告是独立播放列表',
+      );
+      await _reloadAtPosition(target);
+      return;
+    }
+
     final now = DateTime.now();
-    final last = _lastAutoSkipAt;
-    if (last != null && now.difference(last) < const Duration(seconds: 60)) {
-      // 3 秒内又掉位：这**不是「广告又来了」**，而是上一次 seek 的落点本身就是广告。
-      //
-      // 实测依据（360资源《生化危机3》，时长 1:36:08）：playlist 共 2823 个分片，
-      // 其中 2821 个都是 2.0 秒、#EXT-X-DISCONTINUITY 为 0、分片全在同一域名。
-      // 也就是说广告被切成**同样 2 秒的分片**混在正片里，从清单上完全看不出哪几片
-      // 是广告。mpv 按 EXTINF 找到第 235 片去播，那片恰好是广告，播 1 秒后 PTS 归零，
-      // 于是又被拽回开头 —— 表现就是「跳了，但一秒后广告又出来」。
-      //
-      // 这种情况再 seek 回原断点毫无意义（只会落回同一段广告），
-      // 所以改为**往后挪过广告区间**，落到广告之后的真正片段上。
-      if (now.difference(last) < const Duration(seconds: 3)) {
-        if (_adSeekAttempts < adShiftMaxAttempts) {
-          _adSeekAttempts++;
-          // 首次按「广告 20 秒 + 余量」跨；之后小步挪，尽量少跳正片。
-          final shift = _adSeekAttempts == 1 ? adShiftStep : adShiftFineStep;
-          final shifted = (_lastSkipTarget ?? target) + shift;
-          if (shifted < total - const Duration(seconds: 5)) {
-            KazumiLogger().w(
-              'AdSkip: 落点本身就是广告（分片级插入、清单无任何标记），'
-              '第 $_adSeekAttempts 次位移 ${shift.inSeconds}s → $shifted',
-            );
-            _lastSkipTarget = shifted;
-            _lastAutoSkipAt = now;
-            try {
-              // 标记为用户 seek，避免位移后的位置变化又触发一轮检测
-              markUserSeek();
-              await mediaPlayer?.seek(shifted);
-              currentPosition = shifted;
-              positionBeforeDrop.value = null;
-            } catch (error) {
-              KazumiLogger().w('AdSkip: 位移 seek 失败', error: error);
-            }
-            return;
-          }
-        }
-        // 位移用完仍落在广告里：**不再硬跳**。每多 seek 一次就多损失一段剧情
-        // （这正是用户反馈的问题），而广告分片的 PTS 归零、播完后正片分片会把
-        // position 拉回 ≥5s —— 那个跳变就是「广告结束」的天然信号，
-        // 到时候正片自动接上，零剧情损失。见 _detectPositionDrop 的等待分支。
-        _waitingAdEnd = true;
-        positionBeforeDrop.value = null;
+
+    // ① 学习表命中：这个位置的广告之前遇到过、边界已经学到手。
+    //    跳变时记下的就是 mpv 自己报的 position，用它做 seek 目标基准一致。
+    final learnKey = _adLearnKey(target);
+    final learned = _learnedAdEnds[learnKey];
+    if (learned != null) {
+      final jumpTo = Duration(seconds: learned + 2);
+      if (jumpTo < total) {
         KazumiLogger().w(
-          'AdSkip: 位移 $_adSeekAttempts 次仍落在广告里，停止 seek，'
-          '改为等广告播完（position 跳回 ≥5s 即视为结束）',
+          'AdSkip: 命中学习表（断点 $target → 已知结束 ${learned}s），'
+          '精准跳到 $jumpTo',
         );
+        markUserSeek();
+        try {
+          await mediaPlayer?.seek(jumpTo);
+          currentPosition = jumpTo;
+          positionBeforeDrop.value = null;
+        } catch (error) {
+          KazumiLogger().w('AdSkip: 精准跳转失败，转等待模式', error: error);
+          _enterWaitMode(target);
+        }
         return;
       }
+      KazumiLogger().w('AdSkip: 学习点 $learned 超出时长 $total，弃用');
+      _learnedAdEnds.remove(learnKey);
+    }
 
-      _autoSkipStrikes++;
-      if (_autoSkipStrikes >= 2) {
-        _autoSkipDisabled = true;
-        KazumiLogger().w(
-          'AdSkip: 连续两次自动跳过都无效，本次播放内停止自动跳过'
-          '（该源时间轴异常，只能手动跳回）',
-        );
-      } else {
-        KazumiLogger().w('AdSkip: 60 秒内二次触发，本次跳过已省略');
-      }
+    // ② 试探：seek 回断点。若 3 秒内又归零 = 落点也是广告 → 转等待，绝不盲跳。
+    final probing = _adProbing &&
+        _adProbingAt != null &&
+        now.difference(_adProbingAt!) < const Duration(seconds: 3);
+    if (probing) {
+      _adProbing = false;
+      _enterWaitMode(target);
       return;
     }
 
-    _autoSkipStrikes = 0;
-    _adSeekAttempts = 0;
-    _lastAutoSkipAt = now;
-
-    if (target < total) {
-      // 常规情形：时间轴看起来还是整片的，先按常规 seek。
-      try {
-        KazumiLogger().w('AdSkip: 检测到插播广告，尝试直接跳回 $target（时长 $total）');
-        // 记下这次的目标：若 3 秒内又掉位，说明落点落在广告分片上，
-        // 位移重试要以它为基准往后挪（见上面冷却段的注释）。
-        _lastSkipTarget = target;
-        await mediaPlayer?.seek(target);
-        currentPosition = target;
-        positionBeforeDrop.value = null;
-
-        // 但 `duration` 不一定可靠 —— mpv 的时长/位置事件不保证谁先到，
-        // 广告是独立播放列表时，判断的那一刻 duration 可能还没缩水。
-        // 所以 seek 完等一拍，看落点是否真的到位；不到位就走重载。
-        await Future<void>.delayed(const Duration(milliseconds: 900));
-        final landed = currentPosition;
-        if ((landed - target).abs() > const Duration(seconds: 10)) {
-          KazumiLogger().w(
-            'AdSkip: seek 未落到目标（落点 $landed / 目标 $target），判定为独立广告流',
-          );
-          await _reloadAtPosition(target);
-        }
-      } catch (error) {
-        KazumiLogger().w('AdSkip: 直接 seek 失败，保留手动跳回按钮', error: error);
-      }
-      return;
-    }
-
+    _adProbing = true;
+    _adProbingAt = now;
     KazumiLogger().w(
-      'AdSkip: 断点 $target 超出当前时长 $total，广告是独立播放列表',
+      'AdSkip: 检测到插播广告（断点 $target，时长 $total），先跳回断点试探',
     );
-    await _reloadAtPosition(target);
+    try {
+      markUserSeek();
+      await mediaPlayer?.seek(target);
+      currentPosition = target;
+      positionBeforeDrop.value = null;
+    } catch (error) {
+      KazumiLogger().w('AdSkip: 跳回断点失败，转等待模式', error: error);
+      _adProbing = false;
+      _enterWaitMode(target);
+    }
+  }
+
+  /// 进入「等广告播完」模式：停止一切 seek，等 position 跳变。
+  void _enterWaitMode(Duration breakpoint) {
+    _waitingAdEnd = true;
+    _waitingBreakpoint = breakpoint;
+    positionBeforeDrop.value = null;
+    KazumiLogger().w(
+      'AdSkip: 确认这段广告绕不开（断点 $breakpoint），等它播完 —— '
+      '结束时的位置跳变会记入学习表，下次同位置直接精准跳过',
+    );
   }
 
   /// 广告是独立播放列表时的跳过方式：重新加载正片地址，从 [target] 起播。
@@ -1091,9 +1073,10 @@ abstract class _PlayerPlaybackController with Store {
   /// 用户主动 seek 时调用，把接下来的位置变化排除在断点检测之外。
   void markUserSeek() {
     _lastUserSeekAt = DateTime.now();
-    // 用户主动动了进度条 = 接管播放，退出「等广告播完」的等待模式，
+    // 用户主动动了进度条 = 接管播放：退出等待模式、取消试探状态，
     // 否则广告结束后自动恢复正片时会被误当成异常。
     _waitingAdEnd = false;
+    _adProbing = false;
   }
 
   /// 跳回断点之后清掉标记，按钮恢复成「快进 30 秒」。
