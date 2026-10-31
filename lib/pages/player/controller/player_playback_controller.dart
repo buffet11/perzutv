@@ -943,7 +943,11 @@ abstract class _PlayerPlaybackController with Store {
   ///
   /// 为什么用倍速而不是 seek：这条流的时间轴错位（mpv 时长比清单多 122 秒），
   /// seek 落点不可控、还会把广告从头重播一遍；而 `speed` 是播放属性、
-  /// 完全不碰时间轴 —— 广告播完的跳变信号照常工作，20 秒广告 2.5 秒过去。
+  /// 完全不碰时间轴 —— 广告播完的跳变信号照常工作。
+  ///
+  /// 实测（360 线路，用户逐次观察）：广告长 **16 秒**，8 倍速下 2 秒过去。
+  /// 曾按用户口述放到过 20 秒、又按时长差推断到过 122 秒，都不准 ——
+  /// 最终以这个逐次观察的数字为准。
   Future<void> _enterWaitMode(Duration breakpoint) async {
     _waitingAdEnd = true;
     _waitingBreakpoint = breakpoint;
