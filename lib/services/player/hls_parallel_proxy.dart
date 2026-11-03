@@ -302,7 +302,12 @@ class HlsParallelProxy {
     }
 
     final cached = _cache[url];
-    if (cached != null) return cached;
+    if (cached != null) {
+      // 命中即刷新顺序（真 LRU）：挪到队尾，别让它成为下一个被淘汰的。
+      _cache.remove(url);
+      _cache[url] = cached;
+      return cached;
+    }
 
     final existing = _inflight[url];
     if (existing != null) return existing;
@@ -332,11 +337,23 @@ class HlsParallelProxy {
   }
 
   void _put(String url, Uint8List data) {
-    if (_cacheBytes + data.length > maxCacheBytes) {
-      // 原型策略：整体清空。播放器会重新请求当前片，代价是短暂卡一下。
-      _cache.clear();
-      _cacheBytes = 0;
+    // 命中已有条目时先删再插，把它挪到队尾（Dart 的 Map 保持插入顺序），
+    // 这样 `_cache.keys.first` 永远是「最久没被请求的」——即 LRU 的队头。
+    final replaced = _cache.remove(url);
+    if (replaced != null) _cacheBytes -= replaced.length;
+
+    // 空间不够：淘汰最久没用的若干片，**不再整体清空**。
+    //
+    // 整体清空的代价被低估过：160MB ÷ 每片约 800KB ≈ 200 片 ≈ 6.7 分钟，
+    // 看一部 1.5 小时的片会清空十几次。每次清空都会把 mpv 马上要用的分片
+    // 一起删掉、刚填好的预取窗口全废 —— 用户观感就是「好好的突然缓存不动一下」。
+    // 逐条淘汰只会丢掉最旧的，播放位置附近的分片始终保得住。
+    while (_cacheBytes + data.length > maxCacheBytes && _cache.isNotEmpty) {
+      final oldestKey = _cache.keys.first;
+      final removed = _cache.remove(oldestKey);
+      if (removed != null) _cacheBytes -= removed.length;
     }
+
     _cache[url] = data;
     _cacheBytes += data.length;
   }
