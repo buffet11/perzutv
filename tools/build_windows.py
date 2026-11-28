@@ -170,7 +170,12 @@ def ensure_cmake_cache_fresh():
     if m and os.path.normcase(m.group(1).strip()) != os.path.normcase(str(build_dir)):
         path_stale.append(f"缓存生成于 {m.group(1).strip()}")
     m = re.search(r"^CMAKE_HOME_DIRECTORY:INTERNAL=(.+?)\s*$", text, re.M)
-    if m and os.path.normcase(m.group(1).strip()) != os.path.normcase(str(APP_DIR)):
+    # 注意：CMAKE_HOME_DIRECTORY 指的是**真正的 CMake 工程根**，也就是
+    # `<app>/windows`，不是 `<app>`。早点这里拿 APP_DIR 直接比，永远不相等
+    # → 每次构建都被判成"目录改名过"→ 清理 build/windows/x64 全量重编译
+    # （实测每次多花十分钟左右），而且清理动作还会撞上批量删除保护。
+    if m and os.path.normcase(m.group(1).strip()) != os.path.normcase(
+            str(APP_DIR / "windows")):
         path_stale.append(f"源码目录 {m.group(1).strip()}")
     if path_stale:
         banner(f"       检测到 CMake 缓存是在别的路径下生成的：{'；'.join(path_stale)}")
