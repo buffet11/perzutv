@@ -7,6 +7,7 @@ import 'package:perzutv/modules/movie/builtin_movie_sources.dart';
 import 'package:perzutv/modules/movie/movie_source.dart';
 import 'package:perzutv/pages/settings/movie/movie_source_edit_dialog.dart';
 import 'package:perzutv/services/movie/movie_source_manager.dart';
+import 'package:perzutv/services/movie/source_health.dart';
 
 /// 影视源管理。
 ///
@@ -148,6 +149,38 @@ class _MovieSourceSettingsPageState extends State<MovieSourceSettingsPage> {
     KazumiDialog.showToast(message: '已恢复内置源');
   }
 
+  /// 清除自动记录的源健康状态。
+  ///
+  /// 为什么要留这个出口：跳过是程式自动判定的（连续失败 3 次 → 冷却 10 分钟起），
+  /// 判定会错 —— 典型场景是换网络、开代理之后，之前那些"连不上"的源其实已经好了，
+  /// 但记录还压着它。这时候手动清一次，立刻全部重新参与搜索。
+  Future<void> _resetHealth() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清除源健康记录'),
+        content: const Text(
+          '应用会记住哪些源最近一直失败，搜索时暂时不请求它们，'
+          '避免每次白等 8 秒超时。\n\n'
+          '清除后所有源会立刻重新参与搜索（可能又会变慢一轮）。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('清除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    SourceHealthStore.resetAll();
+    KazumiDialog.showToast(message: '已清除，下次搜索会重新请求全部源');
+  }
+
   // ---------------------------------------------------------------- UI
 
   @override
@@ -181,6 +214,8 @@ class _MovieSourceSettingsPageState extends State<MovieSourceSettingsPage> {
                 _export();
               case 'restore':
                 _restoreBuiltin();
+              case 'resetHealth':
+                _resetHealth();
             }
           },
           itemBuilder: (context) => const [
@@ -188,6 +223,7 @@ class _MovieSourceSettingsPageState extends State<MovieSourceSettingsPage> {
             PopupMenuItem(value: 'import', child: Text('导入…')),
             PopupMenuItem(value: 'export', child: Text('导出到剪贴板')),
             PopupMenuItem(value: 'restore', child: Text('恢复内置源')),
+            PopupMenuItem(value: 'resetHealth', child: Text('清除源健康记录')),
           ],
         ),
       ],

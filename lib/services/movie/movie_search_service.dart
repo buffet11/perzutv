@@ -4,6 +4,7 @@ import 'package:perzutv/modules/movie/builtin_movie_sources.dart';
 import 'package:perzutv/modules/movie/movie_item.dart';
 import 'package:perzutv/modules/movie/movie_source.dart';
 import 'package:perzutv/request/apis/apple_cms_api.dart';
+import 'package:perzutv/services/movie/source_health.dart';
 
 /// 某个源在这次搜索里失败了。
 ///
@@ -33,11 +34,18 @@ class SearchOutcome {
   /// 参与本次搜索的源数量
   final int sourceCount;
 
+  /// 因为「近期连续失败」被暂时跳过的源名。
+  ///
+  /// 和 [failures] 分开的原因：这些源**这次根本没发请求**，
+  /// 不是"失败了"。混在一起会让用户以为它们又挂了。
+  final List<String> skippedSources;
+
   const SearchOutcome({
     required this.keyword,
     required this.items,
     required this.failures,
     required this.sourceCount,
+    this.skippedSources = const [],
   });
 
   bool get isEmpty => items.isEmpty;
@@ -45,10 +53,14 @@ class SearchOutcome {
   /// 全部源都失败了（区别于「都成功但没结果」）
   bool get allFailed => sourceCount > 0 && failures.length == sourceCount;
 
+  /// 所有启用的源都在冷却里，这次一个请求都没发出去。
+  bool get allSkipped => sourceCount == 0 && skippedSources.isNotEmpty;
+
   @override
   String toString() =>
       'SearchOutcome("$keyword", ${items.length} 条, '
-      '${failures.length}/$sourceCount 源失败)';
+      '${failures.length}/$sourceCount 源失败, '
+      '跳过 ${skippedSources.length} 个)';
 }
 
 /// 跨源聚合搜索。
@@ -69,6 +81,7 @@ class MovieSearchService {
     String keyword, {
     List<MovieSource>? sources,
     int maxPages = defaultMaxPages,
+    bool ignoreHealth = false,
   }) async {
     final kw = keyword.trim();
     if (kw.isEmpty) {
@@ -80,17 +93,43 @@ class MovieSearchService {
       );
     }
 
-    final active = (sources ?? builtinMovieSources())
+    final enabled = (sources ?? builtinMovieSources())
         .where((s) => s.enabled && s.isUsable)
         .toList();
+
+    // 近期连续失败的源这次不请求。
+    //
+    // 这一步是搜索快慢的关键：搜索是**等全部源返回**的（Future.wait），
+    // 而死源每个都要等满 8 秒超时。实测本机常年有 5~8 个源在这个状态，
+    // 于是每次搜索白等 8 秒起。跳过它们不影响结果 —— 它们本来就返回不了东西。
+    //
+    // 注意这里是**软跳过**：不改用户设置里的启用状态；冷却到期会自动放回来
+    // 重试一次（见 SourceHealthStore 的指数退避说明）。
+    final skippedNames = <String>[];
+    final active = <MovieSource>[];
+    for (final source in enabled) {
+      if (!ignoreHealth && SourceHealthStore.shouldSkip(source.key)) {
+        skippedNames.add(source.name);
+      } else {
+        active.add(source);
+      }
+    }
 
     final collected = <MovieSearchItem>[];
     final failures = <SourceFailure>[];
 
     await Future.wait(active.map((source) async {
+      final watch = Stopwatch()..start();
       try {
         collected.addAll(await _searchOneSource(source, kw, maxPages));
+        SourceHealthStore.recordSuccess(source.key, watch.elapsedMilliseconds);
       } catch (e) {
+        // 「搜到 0 条」不算失败 —— 那是源正常工作但没有这部片，
+        // 走的是上面那条路径。只有抛异常（超时/连不上/返回垃圾）才算失败。
+        SourceHealthStore.recordFailure(
+          source.key,
+          elapsedMs: watch.elapsedMilliseconds,
+        );
         failures.add(SourceFailure(
           sourceKey: source.key,
           sourceName: source.name,
@@ -104,6 +143,7 @@ class MovieSearchService {
       items: _dedupeAndSort(collected, kw),
       failures: failures,
       sourceCount: active.length,
+      skippedSources: skippedNames,
     );
   }
 

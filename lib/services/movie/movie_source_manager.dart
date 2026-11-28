@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:perzutv/modules/movie/builtin_movie_sources.dart';
 import 'package:perzutv/modules/movie/movie_source.dart';
 import 'package:perzutv/request/apis/apple_cms_api.dart';
+import 'package:perzutv/services/movie/source_health.dart';
 import 'package:perzutv/services/storage/settings_keys.dart';
 import 'package:perzutv/services/storage/storage.dart';
 
@@ -247,12 +248,17 @@ class MovieSourceManager {
   // ------------------------------------------------------------ 探活
 
   /// 单源探活。用 `wd=test` 发一次最小搜索，量响应时间。
+  ///
+  /// 探活结果会同步到 [SourceHealthStore]：**探活成功会立刻解除"跳过"状态**。
+  /// 这一步不能省 —— 用户手动探活看到"正常 120ms"，结果搜索还是跳过它，
+  /// 那是最容易让人怀疑软件坏了的矛盾。
   static Future<ProbeResult> probe(MovieSource source) async {
     final sw = Stopwatch()..start();
     try {
       await AppleCmsApi.search(source, 'test', 1);
       sw.stop();
       final ms = sw.elapsedMilliseconds;
+      SourceHealthStore.recordSuccess(source.key, ms);
       // 顺带把结果写回列表，UI 可以显示「上次正常 120ms」
       final list = [...all()];
       final i = list.indexWhere((s) => s.key == source.key);
@@ -266,6 +272,7 @@ class MovieSourceManager {
       return ProbeResult(ok: true, latencyMs: ms);
     } catch (e) {
       sw.stop();
+      SourceHealthStore.recordFailure(source.key);
       final list = [...all()];
       final i = list.indexWhere((s) => s.key == source.key);
       if (i >= 0) {

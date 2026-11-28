@@ -65,8 +65,14 @@ class MovieController extends ChangeNotifier {
 
   List<SourceFailure> get failures => outcome?.failures ?? const [];
 
+  /// 因为「近期连续失败」被暂时跳过的源名（这次没发请求）。
+  List<String> get skippedSources => outcome?.skippedSources ?? const [];
+
   /// 全源都失败（区别于「都成功但没搜到」）
   bool get allFailed => outcome?.allFailed ?? false;
+
+  /// 所有启用的源都在冷却里，这次一个请求都没出去。
+  bool get allSkipped => outcome?.allSkipped ?? false;
 
   /// 每个源命中多少条 —— 筛选条上要显示数量，否则用户不知道哪个源有货
   Map<String, int> get countBySource {
@@ -86,7 +92,11 @@ class MovieController extends ChangeNotifier {
     return sources.where((s) => keys.contains(s.key)).toList();
   }
 
-  Future<void> search(String raw) async {
+  /// [ignoreHealth] 为 true 时无视源健康记录、强行请求全部源。
+  ///
+  /// 用户点「强制重试」时用 —— 健康记录是自动判定的，可能判断错
+  /// （比如刚换了网络）；这时候得给他一个"我就要现在试"的出口。
+  Future<void> search(String raw, {bool ignoreHealth = false}) async {
     final kw = raw.trim();
     if (kw.isEmpty) return;
 
@@ -97,7 +107,11 @@ class MovieController extends ChangeNotifier {
     notifyListeners();
 
     try {
-      outcome = await MovieSearchService.searchAll(kw, sources: sources);
+      outcome = await MovieSearchService.searchAll(
+        kw,
+        sources: sources,
+        ignoreHealth: ignoreHealth,
+      );
     } catch (e) {
       outcome = null;
       errorMessage = _describe(e);

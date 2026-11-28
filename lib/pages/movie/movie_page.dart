@@ -47,7 +47,7 @@ class _MoviePageState extends State<MoviePage> {
     super.dispose();
   }
 
-  Future<void> _submit([String? value]) async {
+  Future<void> _submit([String? value, bool ignoreHealth = false]) async {
     final kw = (value ?? _input.text).trim();
     if (kw.isEmpty) {
       _focus.requestFocus();
@@ -60,7 +60,7 @@ class _MoviePageState extends State<MoviePage> {
       );
     }
     _focus.unfocus();
-    await _controller.search(kw);
+    await _controller.search(kw, ignoreHealth: ignoreHealth);
   }
 
   /// 进入详情页；等它（以及叠在上面的播放页）整体返回后再刷新观看历史。
@@ -167,7 +167,9 @@ class _MoviePageState extends State<MoviePage> {
           totalCount: _controller.outcome?.items.length ?? 0,
           onSelected: _controller.setSourceFilter,
         ),
-        if (_controller.failures.isNotEmpty) _failuresBar(context),
+        if (_controller.failures.isNotEmpty ||
+            _controller.skippedSources.isNotEmpty)
+          _failuresBar(context),
       ],
     );
   }
@@ -175,10 +177,16 @@ class _MoviePageState extends State<MoviePage> {
   /// 失败的源必须显示出来。
   ///
   /// 否则用户看到「没有结果」会以为这部片不存在，实际可能只是某个源超时了。
+  ///
+  /// 这里分两行：**未响应**（这次发了请求但挂了）和**已跳过**
+  /// （近期连续失败、这次根本没发请求）。两者性质不同 ——
+  /// 混成一句会让用户以为后者也刚挂了一次，而它其实很可能正是"老问题"。
   Widget _failuresBar(BuildContext context) {
     final theme = Theme.of(context);
     final colorScheme = theme.colorScheme;
     final failures = _controller.failures;
+    final skipped = _controller.skippedSources;
+
     return Container(
       width: double.infinity,
       margin: const EdgeInsets.fromLTRB(12, 0, 12, 4),
@@ -187,21 +195,50 @@ class _MoviePageState extends State<MoviePage> {
         color: colorScheme.errorContainer.withValues(alpha: 0.5),
         borderRadius: BorderRadius.circular(12),
       ),
-      child: Row(
+      child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Icon(Icons.wifi_off_rounded,
-              size: 18, color: colorScheme.onErrorContainer),
-          const SizedBox(width: 8),
-          Expanded(
-            child: Text(
-              '${failures.length} 个源未响应：'
-              '${failures.map((f) => f.sourceName).join('、')}',
-              style: theme.textTheme.bodySmall?.copyWith(
-                color: colorScheme.onErrorContainer,
+          if (failures.isNotEmpty)
+            Row(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Icon(Icons.wifi_off_rounded,
+                    size: 18, color: colorScheme.onErrorContainer),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '${failures.length} 个源未响应：'
+                    '${failures.map((f) => f.sourceName).join('、')}',
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: colorScheme.onErrorContainer,
+                    ),
+                  ),
+                ),
+              ],
+            ),
+          if (skipped.isNotEmpty)
+            Padding(
+              padding: EdgeInsets.only(top: failures.isEmpty ? 0 : 6),
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Icon(Icons.pause_circle_outline_rounded,
+                      size: 18, color: colorScheme.onErrorContainer),
+                  const SizedBox(width: 8),
+                  Expanded(
+                    child: Text(
+                      '已跳过 ${skipped.length} 个近期连续失败的源：'
+                      '${skipped.join('、')}'
+                      '（不会拖慢搜索，恢复后自动参与）',
+                      style: theme.textTheme.bodySmall?.copyWith(
+                        color: colorScheme.onErrorContainer
+                            .withValues(alpha: 0.75),
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ),
-          ),
         ],
       ),
     );
@@ -252,13 +289,20 @@ class _MoviePageState extends State<MoviePage> {
     if (items.isEmpty) {
       return GeneralEmptyState(
         icon: Icons.search_off,
-        title: _controller.allFailed
-            ? '所有源都没有响应\n可能是网络问题，稍后再试。'
-            : '没找到「${_controller.keyword}」\n换个关键词，或到「管理影视源」多启用几个源。',
+        title: _controller.allSkipped
+            ? '这些源近期连续失败，已暂停查询\n'
+                '最多 10 分钟后会自动重试；也可以到「管理影视源」里检查网络。'
+            : _controller.allFailed
+                ? '所有源都没有响应\n可能是网络问题，稍后再试。'
+                : '没找到「${_controller.keyword}」\n换个关键词，或到「管理影视源」多启用几个源。',
         actions: [
           FilledButton.tonal(
-            onPressed: () => _submit(_controller.keyword),
-            child: const Text('重试'),
+            // 全被跳过时给的是「强制重试」：健康记录是自动判的，可能判错
+            // （换了网络、源刚恢复），得留一个"我就要现在试"的出口。
+            onPressed: () => _controller.allSkipped
+                ? _submit(_controller.keyword, true)
+                : _submit(_controller.keyword),
+            child: Text(_controller.allSkipped ? '强制重试全部源' : '重试'),
           ),
         ],
       );

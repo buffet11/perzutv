@@ -43,6 +43,13 @@ class GStorage {
   /// 解析源列表（同样是 JSON 数组，理由见 movieSources）
   static late Box<String> parseSources;
 
+  /// 影视源的健康记录，key = sourceKey，value = 记录 JSON。
+  ///
+  /// 为什么要落盘而不是放内存：搜索失败的判定（连续失败 3 次 → 冷却 10 分钟起）
+  /// 必须跨启动有效，否则每次开应用都要重新白等十几次 8 秒超时。
+  /// 同样用 `Box<String>` 绕开 Hive adapter 代码生成。
+  static late Box<String> sourceHealth;
+
   /// Hive directory path, initialized during init()
   static String? _hivePath;
 
@@ -177,6 +184,7 @@ class GStorage {
     movieSources = await _openBoxSafe<String>('movieSources');
     movieHistories = await _openBoxSafe<String>('movieHistories');
     parseSources = await _openBoxSafe<String>('parseSources');
+    sourceHealth = await _openBoxSafe<String>('sourceHealth');
   }
 
   /// Open a Hive box with automatic recovery on corruption.
