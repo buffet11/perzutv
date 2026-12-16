@@ -1,7 +1,7 @@
 {
   "schema": 1,
   "updatedAt": "2026-12-16",
-  "note": "Perzutv 内置影视源目录。App 启动时每天最多拉一次；修改后推送到 main 即生效。key 必须以 builtin_ 开头（远端目录只能管理内置源）；高画质源标 highQuality: true。删除某条 → 已安装用户下次同步时移除该内置源。",
+  "note": "Perzutv 内置影视源目录。App 启动时每天最多拉一次；修改后推送到 main 即生效。key 必须以 builtin_ 开头（远端目录只能管理内置源）；高画质源标 highQuality: true。删除某条 → 已安装用户下次同步时移除该内置源（不做「仅禁用」，用户如需可在设置页右上角「+」按原地址手动加回，按自定义源处理）。",
   "sources": [
     {
       "key": "builtin_dytt",
