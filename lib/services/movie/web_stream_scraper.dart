@@ -89,23 +89,31 @@ class WebStreamScraper {
 
   /// 候选地址是否真的能播。
   ///
-  /// 只认 `#EXTM3U` —— 那才是 HLS 播放列表。
+  /// 判据看**响应头部的魔数**：HLS 列表（`#EXTM3U`）、MP4（第 4~8 字节 `ftyp`）、
+  /// FLV（`FLV` 开头）都算 —— 实测有源给的直链是 mp4（例如 MacCMS 播放页解出来
+  /// 的 `.../第01集.mp4`），只认 `#EXTM3U` 会把它误杀成"不可播"。
+  ///
+  /// 用流式响应只读前 2KB：有的源无视 `Range` 直接返回整个文件，
+  /// 普通 get 会把几百 MB 的 mp4 全拉进内存。
   static Future<bool> _isPlayable(String url) async {
     try {
-      final response = await DioFactory.apiDio.get<List<int>>(
+      final response = await DioFactory.apiDio.get<ResponseBody>(
         url,
         options: Options(
-          responseType: ResponseType.bytes,
-          // 只要开头一段就够判断，别把整个列表拉下来
+          responseType: ResponseType.stream,
           headers: {'Range': 'bytes=0-2047', 'Accept': '*/*'},
           receiveTimeout: probeTimeout,
           sendTimeout: probeTimeout,
         ),
       );
-      final bytes = response.data;
-      if (bytes == null || bytes.isEmpty) return false;
-      final head = String.fromCharCodes(bytes.take(2048));
-      return head.contains('#EXTM3U');
+      final body = response.data;
+      if (body == null) return false;
+      final bytes = <int>[];
+      await for (final chunk in body.stream) {
+        bytes.addAll(chunk);
+        if (bytes.length >= 2048) break;
+      }
+      return StreamParsing.looksLikePlayableBytes(bytes);
     } catch (_) {
       return false;
     }

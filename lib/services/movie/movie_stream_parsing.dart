@@ -23,6 +23,137 @@ class StreamParsing {
     return streamSuffixes.any(v.contains);
   }
 
+  /// 响应开头一段字节像不像可播放的媒体流。
+  ///
+  /// 之前只认 HLS（`#EXTM3U`），会把**直链 mp4** 判死。实测 7sefun 的播放页
+  /// 解得就是 `.../第01集.mp4`（HTTP 200 + `ftyp`），这类源并不少见。
+  ///
+  /// 判据用文件头魔数而不是后缀：
+  ///   - HLS 列表：文本里含 `#EXTM3U`
+  ///   - MP4 / ISO BMFF：第 4~8 字节是 `ftyp`（前 4 字节是 box 长度）
+  ///   - FLV：开头 3 字节是 `FLV`
+  static bool looksLikePlayableBytes(List<int> bytes, {int maxScan = 2048}) {
+    if (bytes.isEmpty) return false;
+    final n = bytes.length < maxScan ? bytes.length : maxScan;
+    final head = String.fromCharCodes(bytes.sublist(0, n));
+    if (head.contains('#EXTM3U')) return true;
+    if (n >= 8 && head.substring(4, 8) == 'ftyp') return true;
+    if (n >= 3 && head.startsWith('FLV')) return true;
+    return false;
+  }
+
+  /// 从 MacCMS 播放页（`/vodplay/xxx.html` 这类）里解出播放地址。
+  ///
+  /// 这类页面是 PHP MacCMS 模板的标准结构：
+  /// ```html
+  /// var player_aaaa={"flag":"play","encrypt":2,"url":"JTY4JTc0...","..."};
+  /// ```
+  /// `url` 不一定是明文（实测 7sefun 是 `encrypt=2`）：
+  ///   - encrypt == 1：`unescape(url)`
+  ///   - encrypt == 2：`unescape(base64decode(url))`
+  ///   - 其他：明文
+  ///
+  /// 接出来的是绝对地址，且**只认媒体流**（m3u8/mp4/flv）——
+  /// 有的模板 `player_aaaa.url` 指向的是另一个网页播放器，不是能直接播的地址，
+  /// 那种返回 null，交给别的途径。
+  static String? extractMaccmsStreamUrl(String html, String pageUrl) {
+    if (html.isEmpty) return null;
+    final anchor = html.indexOf('player_aaaa');
+    if (anchor < 0) return null;
+
+    // `player_aaaa` 之后第一个 `{` 才是它的 JSON（中间只允许 ` = ` / 换行）
+    final open = html.indexOf('{', anchor);
+    if (open < 0 || open - anchor > 80) return null;
+    final jsonText = _sliceBalancedObject(html, open);
+    if (jsonText == null) return null;
+
+    dynamic decodedJson;
+    try {
+      decodedJson = jsonDecode(jsonText);
+    } catch (_) {
+      return null;
+    }
+    if (decodedJson is! Map) return null;
+
+    final rawUrl = decodedJson['url'];
+    if (rawUrl is! String || rawUrl.trim().isEmpty) return null;
+    final encrypt = int.tryParse('${decodedJson['encrypt'] ?? 0}') ?? 0;
+    final decoded = decodeMaccmsUrl(rawUrl, encrypt);
+    if (decoded == null || decoded.isEmpty) return null;
+
+    final absolute = absolutize(decoded, pageUrl);
+    if (absolute == null) return null;
+    return looksLikeStreamUrl(absolute) ? absolute : null;
+  }
+
+  /// 按 MacCMS 的 `encrypt` 规则还原 `player_aaaa.url`。
+  static String? decodeMaccmsUrl(String url, int encrypt) {
+    var v = url.trim();
+    if (v.isEmpty) return null;
+    v = v.replaceAll(r'\/', '/');
+    if (encrypt == 1) {
+      v = _jsUnescape(v);
+    } else if (encrypt == 2) {
+      try {
+        final cleaned = v.replaceAll(RegExp(r'\s+'), '');
+        final bytes = base64.decode(base64.normalize(cleaned));
+        v = _jsUnescape(utf8.decode(bytes, allowMalformed: true));
+      } catch (_) {
+        return null;
+      }
+    }
+    return v.trim();
+  }
+
+  /// JS 的 `unescape`：先处理 `%uXXXX`，再按 UTF-8 解 `%XX`。
+  ///
+  /// 刻意不用 `Uri.decodeQueryComponent`：它会把 `+` 当空格，而 URL 路径里的
+  /// `+` 是字面量。
+  static String _jsUnescape(String input) {
+    final withUnicode = input.replaceAllMapped(
+      RegExp(r'%u([0-9a-fA-F]{4})'),
+      (m) => String.fromCharCode(int.parse(m.group(1)!, radix: 16)),
+    );
+    try {
+      return Uri.decodeComponent(withUnicode);
+    } catch (_) {
+      return withUnicode;
+    }
+  }
+
+  /// 从 [openBrace] 起做括号配对，切出一个完整的 JSON 对象（字符串里的括号不计）。
+  static String? _sliceBalancedObject(String text, int openBrace) {
+    var depth = 0;
+    var inString = false;
+    var quote = '';
+    var escaped = false;
+    for (var i = openBrace; i < text.length; i++) {
+      final ch = text[i];
+      if (inString) {
+        if (escaped) {
+          escaped = false;
+        } else if (ch == '\\') {
+          escaped = true;
+        } else if (ch == quote) {
+          inString = false;
+        }
+        continue;
+      }
+      if (ch == '"' || ch == "'") {
+        inString = true;
+        quote = ch;
+        continue;
+      }
+      if (ch == '{') {
+        depth++;
+      } else if (ch == '}') {
+        depth--;
+        if (depth == 0) return text.substring(openBrace, i + 1);
+      }
+    }
+    return null;
+  }
+
   /// 把页面/响应里出现的地址补成绝对地址。补不出来返回 null。
   ///
   /// 支持：绝对地址、`//host/path`（协议相对）、`/path`（根相对）。
@@ -72,14 +203,23 @@ class StreamParsing {
 
     final out = <String>[];
     final seen = <String>{};
+
+    // 先解 MacCMS 播放页的 `player_aaaa`：地址被 base64/urlencode 包过，
+    // HTML 里没有明文，下面的正则抓不到（实测 7sefun 就是这种）。
+    final maccmsUrl = extractMaccmsStreamUrl(text, pageUrl);
+    if (maccmsUrl != null) {
+      seen.add(maccmsUrl);
+      out.add(maccmsUrl);
+    }
+
     for (final match in _htmlCandidatePattern.allMatches(text)) {
+      if (out.length >= limit) break;
       final raw = match.group(1)?.trim();
       if (raw == null || raw.isEmpty) continue;
       final absolute = absolutize(raw, pageUrl);
       if (absolute == null) continue;
       if (!seen.add(absolute)) continue;
       out.add(absolute);
-      if (out.length >= limit) break;
     }
     return out;
   }
