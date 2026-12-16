@@ -7,6 +7,7 @@ import 'package:perzutv/modules/movie/builtin_movie_sources.dart';
 import 'package:perzutv/modules/movie/movie_source.dart';
 import 'package:perzutv/pages/settings/movie/movie_source_edit_dialog.dart';
 import 'package:perzutv/services/movie/movie_source_manager.dart';
+import 'package:perzutv/services/movie/remote_source_catalog.dart';
 import 'package:perzutv/services/movie/source_health.dart';
 
 /// 影视源管理。
@@ -181,6 +182,48 @@ class _MovieSourceSettingsPageState extends State<MovieSourceSettingsPage> {
     KazumiDialog.showToast(message: '已清除，下次搜索会重新请求全部源');
   }
 
+  /// 手动刷新远端源目录（仓库 `docs/sources.json`）。
+  ///
+  /// 平时每天启动会自动检查一次；这里给的是"等不及 / 刚改完目录想立刻验证"的出口。
+  Future<void> _refreshCatalog() async {
+    final result = await RemoteSourceCatalog.refresh();
+    if (!mounted) return;
+    _reload();
+    KazumiDialog.showToast(message: result.message);
+  }
+
+  /// 清掉远端目录缓存，退回安装包里的兜底名单。
+  ///
+  /// 留这个出口的理由跟「清除源健康记录」一样：目录是远端下发的，
+  /// 万一下发了一份错的（例如把可用源的 api 写错了），得能手动还原。
+  Future<void> _clearCatalog() async {
+    final ok = await showDialog<bool>(
+      context: context,
+      builder: (context) => AlertDialog(
+        title: const Text('清除远端源目录'),
+        content: const Text(
+          '远端源目录会覆盖内置源的名字、接口地址和高画质分组。\n\n'
+          '清除后改用安装包内置的名单，直到下次成功更新目录。'
+          '你添加的自定义源不受影响。',
+        ),
+        actions: [
+          TextButton(
+            onPressed: () => Navigator.of(context).pop(false),
+            child: const Text('取消'),
+          ),
+          FilledButton(
+            onPressed: () => Navigator.of(context).pop(true),
+            child: const Text('清除'),
+          ),
+        ],
+      ),
+    );
+    if (ok != true) return;
+    RemoteSourceCatalog.clearCache();
+    _reload();
+    KazumiDialog.showToast(message: '已清除远端目录，改用内置名单');
+  }
+
   // ---------------------------------------------------------------- UI
 
   @override
@@ -216,6 +259,10 @@ class _MovieSourceSettingsPageState extends State<MovieSourceSettingsPage> {
                 _restoreBuiltin();
               case 'resetHealth':
                 _resetHealth();
+              case 'refreshCatalog':
+                _refreshCatalog();
+              case 'clearCatalog':
+                _clearCatalog();
             }
           },
           itemBuilder: (context) => const [
@@ -224,6 +271,8 @@ class _MovieSourceSettingsPageState extends State<MovieSourceSettingsPage> {
             PopupMenuItem(value: 'export', child: Text('导出到剪贴板')),
             PopupMenuItem(value: 'restore', child: Text('恢复内置源')),
             PopupMenuItem(value: 'resetHealth', child: Text('清除源健康记录')),
+            PopupMenuItem(value: 'refreshCatalog', child: Text('更新源目录')),
+            PopupMenuItem(value: 'clearCatalog', child: Text('清除源目录缓存')),
           ],
         ),
       ],

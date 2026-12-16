@@ -1,0 +1,65 @@
+{
+  "schema": 1,
+  "updatedAt": "2026-12-16",
+  "note": "Perzutv 内置影视源目录。App 启动时每天最多拉一次；修改后推送到 main 即生效。key 必须以 builtin_ 开头（远端目录只能管理内置源）；高画质源标 highQuality: true。删除某条 → 已安装用户下次同步时移除该内置源。",
+  "sources": [
+    {
+      "key": "builtin_dytt",
+      "name": "电影天堂",
+      "api": "http://caiji.dyttzyapi.com"
+    },
+    {
+      "key": "builtin_jinying",
+      "name": "金鹰资源",
+      "api": "https://jyzyapi.com"
+    },
+    {
+      "key": "builtin_lzi",
+      "name": "量子资源",
+      "api": "https://cj.lziapi.com"
+    },
+    {
+      "key": "builtin_huya",
+      "name": "虎牙资源",
+      "api": "https://www.huyaapi.com"
+    },
+    {
+      "key": "builtin_baidu",
+      "name": "百度资源",
+      "api": "https://api.apibdzy.com"
+    },
+    {
+      "key": "builtin_subo",
+      "name": "速播资源",
+      "api": "https://subocaiji.com"
+    },
+    {
+      "key": "builtin_haohua",
+      "name": "豪华资源",
+      "api": "https://hhzyapi.com"
+    },
+    {
+      "key": "builtin_hq_ffzy",
+      "name": "非凡资源",
+      "api": "http://cj.ffzyapi.com"
+    },
+    {
+      "key": "builtin_hq_gs",
+      "name": "光速资源",
+      "api": "https://api.guangsuapi.com",
+      "highQuality": true
+    },
+    {
+      "key": "builtin_hq_zuid",
+      "name": "最大资源",
+      "api": "https://api.zuidapi.com",
+      "highQuality": true
+    },
+    {
+      "key": "builtin_360",
+      "name": "360资源",
+      "api": "https://360zy.com",
+      "highQuality": true
+    }
+  ]
+}

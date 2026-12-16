@@ -50,6 +50,13 @@ class GStorage {
   /// 同样用 `Box<String>` 绕开 Hive adapter 代码生成。
   static late Box<String> sourceHealth;
 
+  /// 远端影视源目录缓存：`raw`（上次拉到的 JSON 原文）、`fetchedAt`、
+  /// `from`（实际命中的镜像地址）。全部存字符串，理由同上（`Box<String>`）。
+  ///
+  /// 缓存落盘的意义：拉取失败或离线启动时，仍按上次成功的源目录工作，
+  /// 而不是退回写死在安装包里的旧名单。
+  static late Box<String> sourceCatalog;
+
   /// Hive directory path, initialized during init()
   static String? _hivePath;
 
@@ -185,6 +192,7 @@ class GStorage {
     movieHistories = await _openBoxSafe<String>('movieHistories');
     parseSources = await _openBoxSafe<String>('parseSources');
     sourceHealth = await _openBoxSafe<String>('sourceHealth');
+    sourceCatalog = await _openBoxSafe<String>('sourceCatalog');
   }
 
   /// Open a Hive box with automatic recovery on corruption.

@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:perzutv/app_module.dart';
@@ -11,6 +12,7 @@ import 'package:perzutv/services/network/metered_network_service.dart';
 import 'package:perzutv/services/network/ech_http_licenses.dart';
 import 'package:perzutv/services/network/proxy_manager.dart';
 import 'package:perzutv/services/network/system_proxy_service.dart';
+import 'package:perzutv/services/movie/remote_source_catalog.dart';
 import 'package:flutter/services.dart';
 import 'package:media_kit/media_kit.dart';
 import 'package:window_manager/window_manager.dart';
@@ -97,6 +99,10 @@ void main() async {
   }
   await MeteredNetworkService.refresh();
   ProxyManager.applyProxy();
+  // 远端源目录：先用上次缓存的（同步读 Hive），过期了再后台静默刷新。
+  // 必须赶在第一次 MovieSourceManager.all() 之前 load，否则首屏会先闪一下兜底名单。
+  RemoteSourceCatalog.loadFromCache();
+  unawaited(RemoteSourceCatalog.refreshIfStale());
   runApp(
     ModularApp(
       module: appModule,

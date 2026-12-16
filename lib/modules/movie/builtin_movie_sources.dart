@@ -1,4 +1,5 @@
 import 'package:perzutv/modules/movie/movie_source.dart';
+import 'package:perzutv/services/movie/source_catalog_state.dart';
 
 /// 内置影视源。
 ///
@@ -86,11 +87,30 @@ const List<({String key, String name, String api})> _builtinHighQuality = [
   (key: 'builtin_360', name: '360资源', api: 'https://360zy.com'),
 ];
 
-/// 构造内置源列表（每次返回新实例，便于调用方直接改 enabled / order）。
+/// 当前生效的内置源定义。
+///
+/// **优先用远端源目录**（`RemoteSourceCatalog` → 仓库里的 `docs/sources.json`）：
+/// 拉取成功过就以它为准，改源不用重新发版。下面的 `_builtin` / `_builtinHighQuality`
+/// 只是**兜底** —— 首次安装还没拉到目录、离线、或所有镜像都失败时才用它。
+///
+/// 远端目录里的 `key` 必须以 `builtin_` 开头（校验时强制），所以"哪些源归目录管"
+/// 和"哪些是用户自建的"不会混。
+List<MovieSource> builtinMovieSources() {
+  final remote = SourceCatalogState.current;
+  if (remote != null && remote.sources.isNotEmpty) {
+    return [
+      for (var i = 0; i < remote.sources.length; i++)
+        remote.sources[i].copyWith(order: i),
+    ];
+  }
+  return _bundledMovieSources();
+}
+
+/// 代码里写死的兜底名单（每次返回新实例，便于调用方直接改 enabled / order）。
 ///
 /// 高画质源一并返回，但带 `highQuality: true` —— 是否真正参与搜索由
 /// `MovieSourceManager.enabled()` 结合设置里的开关决定。
-List<MovieSource> builtinMovieSources() {
+List<MovieSource> _bundledMovieSources() {
   final out = <MovieSource>[];
   for (var i = 0; i < _builtin.length; i++) {
     out.add(MovieSource(
@@ -112,26 +132,16 @@ List<MovieSource> builtinMovieSources() {
   return out;
 }
 
-/// 内置源的 key 集合，用于判断某个源是不是内置的（影响能否删除）。
-const Set<String> builtinMovieSourceKeys = {
-  'builtin_dytt',
-  'builtin_360',
-  'builtin_jinying',
-  'builtin_lzi',
-  'builtin_huya',
-  'builtin_baidu',
-  'builtin_subo',
-  'builtin_haohua',
-  'builtin_hq_gs',
-  'builtin_hq_zuid',
-  'builtin_hq_ffzy',
-};
-
-/// 内置高画质源的 key 集合。
+/// 当前内置源的 key 集合，用于判断某个源是不是内置的（影响能否删除）。
 ///
-/// 从 [_builtinHighQuality] **派生**，而不是再硬编码一份 —— 两份名单迟早会
-/// 不同步，而且不会报错、只会静默给出错误的判定。本次重排（非凡资源降级）
-/// 就差点漏掉这里，所以干脆改成派生，从根上消掉这个可能。
-final Set<String> builtinHighQualitySourceKeys = {
-  for (final source in _builtinHighQuality) source.key,
-};
+/// 从 [builtinMovieSources] **派生**而不是硬编码：远端目录可以增删源，
+/// 写死一份集合迟早与生效列表不同步（而且不同步不会报错，只会静默给出
+/// 错误判定 —— 10-29 重排高画质源时就差点漏过）。
+Set<String> get builtinMovieSourceKeys =>
+    {for (final s in builtinMovieSources()) s.key};
+
+/// 当前高画质内置源的 key 集合（同样从生效定义派生）。
+Set<String> get builtinHighQualitySourceKeys => {
+      for (final s in builtinMovieSources())
+        if (s.highQuality) s.key,
+    };

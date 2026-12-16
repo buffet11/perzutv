@@ -70,26 +70,50 @@ class MovieSourceManager {
     return _cache!;
   }
 
-  /// 补齐缺失的内置源，并**同步内置源的高画质归属**。
+  /// 补齐缺失的内置源，并**同步内置源的定义**（名字 / api / 高画质归属）。
   ///
-  /// 为什么需要同步：`highQuality` 会持久化到 hive，老用户机器上存的是当时的定义。
-  /// 只在 `missing` 里补新源的话，改了定义对老用户永远不生效。
+  /// 为什么需要同步：这些字段会持久化到 hive，老用户机器上存的是安装时的定义。
+  /// 只在 missing 里补新源的话，改了定义对老用户永远不生效。
   ///
-  /// 只同步**内置源** —— 它们归哪一组由代码决定，设置页也没有逐源的「高画质」
-  /// 开关，不存在覆盖用户意图的问题。用户自己导入的源一律不动。
+  /// 只同步**内置源**（`builtin_` 前缀，归远端源目录 / 代码兜底名单管）——
+  /// 用户的启用开关、拖拽顺序、探活记录一律保留；用户自己导入的源一字不动。
+  ///
+  /// 远端目录里被删掉的 `builtin_*` 源在这里顺带移除：目录是内置源的唯一真源，
+  /// 删掉通常意味着它成了死源；留着一个永远失败的条目只会每次搜索白等超时。
   static List<MovieSource> _mergeMissingBuiltins(List<MovieSource> existing) {
-    final builtin = {for (final s in builtinMovieSources()) s.key: s};
+    final builtinList = builtinMovieSources();
+    final builtin = {for (final s in builtinList) s.key: s};
     final have = existing.map((s) => s.key).toSet();
-    return [
-      for (final s in existing)
-        if (builtin[s.key] != null &&
-            s.highQuality != builtin[s.key]!.highQuality)
-          // 内置源的高画质归属以代码为准
-          s.copyWith(highQuality: builtin[s.key]!.highQuality)
-        else
-          s,
-      ...builtin.values.where((s) => !have.contains(s.key)),
-    ];
+    final out = <MovieSource>[];
+    for (final s in existing) {
+      final def = builtin[s.key];
+      if (def != null) {
+        out.add(s.copyWith(
+          name: def.name,
+          api: def.api,
+          detail: def.detail.isNotEmpty ? def.detail : s.detail,
+          highQuality: def.highQuality,
+        ));
+      } else if (s.key.startsWith('builtin_')) {
+        // 目录里已经没有这个内置源了 → 移除（不是用户自己加的源）
+        continue;
+      } else {
+        out.add(s);
+      }
+    }
+    for (final def in builtinList) {
+      if (!have.contains(def.key)) out.add(def);
+    }
+    return out;
+  }
+
+  /// 远端源目录变化后调用：丢掉内存缓存，按新的内置源定义重新合并并落盘。
+  ///
+  /// `all()` 里的合并会把名字 / api / 高画质归属同步到已有条目，
+  /// 所以这里不需要重复实现一遍。
+  static void onCatalogChanged() {
+    _cache = null;
+    all();
   }
 
   /// 高画质源是否启用（设置里的总开关）。
